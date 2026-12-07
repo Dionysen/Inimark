@@ -65,7 +65,7 @@ inimark-ssg                （当前无 crate 依赖 core；目标在页面生�
 
 （用户确认写入）
 
-- **Rust UI 未齐**：双链补全与悬停、图谱画布、双侧栏与部分设置分区仍 partial/todo；库树重命名/删除/拖拽与改链、可配置自动保存与外部改/删横幅已落地（树剪贴板、手动保存冲突确认仍缺）。
+- **Rust UI 未齐**：双链补全与悬停、图谱画布、双侧栏与部分设置分区仍 partial/todo；库树 CRUD/改链、自动保存与外部横幅、左栏图标 Tab/Files 工具栏已落地（树剪贴板、手动保存冲突、双链左栏入口重挂仍缺）。
 - **发布仍跨语言**：完整页面 HTML 生成仍主要在 Web 的 `packages/site-render`；`rust/crates/inimark-ssg` 当前侧重写盘与预览，页面生成迁入未完成。
 - **双编辑器内核**：Web 为 ProseMirror（typora-web 衍生），Rust 为 rumark 块式内核；对齐靠需求表而非同一实现。
 - **AI 未进 Rust**：Web 已有助手；`crates/inimark-ai`（目标）尚未建立。

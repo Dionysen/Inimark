@@ -200,6 +200,42 @@ pub(super) enum WorkspaceTreeKind {
     Heading { line: usize, level: u8 },
 }
 
+/// 文件树排序模式（对齐 Web `FilesSortMode`）。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) enum FilesSortMode {
+    #[default]
+    NameAsc,
+    NameDesc,
+    MtimeDesc,
+    MtimeAsc,
+    BirthtimeDesc,
+    BirthtimeAsc,
+}
+
+impl FilesSortMode {
+    /// 文案键。
+    fn label_key(self) -> &'static str {
+        match self {
+            Self::NameAsc => "workspace_sort_name_asc",
+            Self::NameDesc => "workspace_sort_name_desc",
+            Self::MtimeDesc => "workspace_sort_mtime_desc",
+            Self::MtimeAsc => "workspace_sort_mtime_asc",
+            Self::BirthtimeDesc => "workspace_sort_birthtime_desc",
+            Self::BirthtimeAsc => "workspace_sort_birthtime_asc",
+        }
+    }
+
+    /// 排序菜单选项顺序（对齐 Web）。
+    const MENU_OPTIONS: [Self; 6] = [
+        Self::NameAsc,
+        Self::NameDesc,
+        Self::MtimeDesc,
+        Self::MtimeAsc,
+        Self::BirthtimeDesc,
+        Self::BirthtimeAsc,
+    ];
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct WorkspaceTreeNode {
     id: String,
@@ -207,6 +243,10 @@ pub(super) struct WorkspaceTreeNode {
     kind: WorkspaceTreeKind,
     children: Vec<WorkspaceTreeNode>,
     loaded: bool,
+    /// 修改时间（毫秒）；扫描失败时为 `None`。
+    mtime_ms: Option<u64>,
+    /// 创建时间（毫秒）；平台不支持或读取失败时为 `None`。
+    birthtime_ms: Option<u64>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -297,6 +337,10 @@ pub(super) struct WorkspaceState {
     pending_delete_path: Option<PathBuf>,
     /// 文件树焦点（F2 / Delete 绑定在 `WorkspaceFileTree` 上下文）。
     pub(super) file_tree_focus: Option<FocusHandle>,
+    /// 文件树排序（会话内记忆）。
+    files_sort: FilesSortMode,
+    /// 文件列表滚动句柄（定位当前文件时滚入视口）。
+    file_list_scroll: ScrollHandle,
 }
 
 #[cfg(test)]
@@ -821,7 +865,8 @@ impl Editor {
         }
 
         match scan_workspace_dir(&root) {
-            Ok((tree, truncated)) => {
+            Ok((mut tree, truncated)) => {
+                sort_file_tree_recursive(&mut tree, self.workspace.files_sort);
                 self.workspace.expanded.insert(tree.id.clone());
                 self.workspace.file_tree = Some(tree);
                 self.workspace.file_tree_truncated = truncated;
@@ -991,6 +1036,7 @@ impl Editor {
                     {
                         self.workspace.file_tree_truncated |= truncated;
                     }
+                    self.resort_workspace_file_tree();
                 }
                 cx.notify();
             }
@@ -1274,6 +1320,86 @@ impl Editor {
         {
             self.workspace.file_tree_truncated |= truncated;
         }
+        self.resort_workspace_file_tree();
+    }
+
+    /// 按当前 `files_sort` 重排整棵文件树。
+    fn resort_workspace_file_tree(&mut self) {
+        let mode = self.workspace.files_sort;
+        if let Some(tree) = self.workspace.file_tree.as_mut() {
+            sort_file_tree_recursive(tree, mode);
+        }
+    }
+
+    /// 切换文件树排序模式并重排。
+    fn set_files_sort_mode(&mut self, mode: FilesSortMode, cx: &mut Context<Self>) {
+        if self.workspace.files_sort == mode {
+            return;
+        }
+        self.workspace.files_sort = mode;
+        self.resort_workspace_file_tree();
+        cx.notify();
+    }
+
+    /// 在文件树中定位当前打开的文件：展开祖先、选中并滚入视口。
+    fn locate_current_file_in_tree(&mut self, cx: &mut Context<Self>) {
+        let Some(path) = self.file_path.clone() else {
+            return;
+        };
+        let Some(root) = self.workspace.root.clone() else {
+            return;
+        };
+        if !is_path_inside_root(&path, &root) {
+            return;
+        }
+        // 全部折叠后根目录也不在 `expanded` 里；定位时必须先展开根。
+        self.workspace.expanded.insert(file_node_id(&root));
+        if let Some(parent) = path.parent() {
+            self.ensure_directory_loaded(parent);
+            self.resort_workspace_file_tree();
+        }
+        self.workspace.selected = Some(WorkspaceSelection::File(path.clone()));
+
+        if let Some(tree) = self.workspace.file_tree.as_ref() {
+            let mut rows = Vec::new();
+            flatten_file_tree(tree, &self.workspace.expanded, 0, &mut rows);
+            if let Some(ix) = rows.iter().position(|row| match &row.node.kind {
+                WorkspaceTreeKind::MarkdownFile(p) | WorkspaceTreeKind::Directory(p) => p == &path,
+                WorkspaceTreeKind::Heading { .. } => false,
+            }) {
+                self.workspace.file_list_scroll.scroll_to_item(ix);
+            }
+        }
+        cx.notify();
+    }
+
+    /// 文件树全部折叠 / 展开切换（只动 `file:` 展开态，不动大纲）。
+    fn toggle_collapse_expand_file_tree(&mut self, cx: &mut Context<Self>) {
+        let any_file_expanded = self
+            .workspace
+            .expanded
+            .iter()
+            .any(|id| id.starts_with("file:"));
+        if any_file_expanded {
+            self.workspace
+                .expanded
+                .retain(|id| !id.starts_with("file:"));
+        } else if let Some(tree) = self.workspace.file_tree.as_ref() {
+            let mut ids = Vec::new();
+            collect_directory_ids(tree, &mut ids);
+            for id in ids {
+                self.workspace.expanded.insert(id);
+            }
+        }
+        cx.notify();
+    }
+
+    /// 当前文件树是否有任意目录展开（用于折叠/展开按钮文案与图标）。
+    fn file_tree_has_expanded_dirs(&self) -> bool {
+        self.workspace
+            .expanded
+            .iter()
+            .any(|id| id.starts_with("file:"))
     }
 
     fn begin_inline_rename(
@@ -2073,6 +2199,192 @@ impl Editor {
         .detach();
     }
 
+    /// 渲染 Files 面板图标工具栏（新建 / 排序 / 定位 / 折叠展开）。
+    fn render_files_toolbar(
+        &self,
+        i18n: &I18nSnapshot,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let new_file = i18n.t("workspace_new_file", &[]);
+        let new_folder = i18n.t("workspace_new_folder", &[]);
+        let sort_label = i18n.t("workspace_sort", &[]);
+        let locate = i18n.t("workspace_locate_file", &[]);
+        let any_expanded = self.file_tree_has_expanded_dirs();
+        let collapse_expand = if any_expanded {
+            i18n.t("workspace_collapse_all", &[])
+        } else {
+            i18n.t("workspace_expand_all", &[])
+        };
+        let collapse_icon = if any_expanded {
+            IconName::ChevronDown
+        } else {
+            IconName::ChevronRight
+        };
+        let current_sort = self.workspace.files_sort;
+        let editor = cx.entity();
+        let sort_items: Vec<(FilesSortMode, SharedString)> = FilesSortMode::MENU_OPTIONS
+            .into_iter()
+            .map(|mode| (mode, SharedString::from(i18n.t(mode.label_key(), &[]))))
+            .collect();
+
+        h_flex()
+            .w_full()
+            .items_center()
+            .justify_end()
+            .gap(px(2.0))
+            .child(
+                Button::new("workspace-new-file")
+                    .icon(IconName::File)
+                    .ghost()
+                    .compact()
+                    .tooltip(new_file.clone())
+                    .aria_label(new_file)
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        if let Some(parent) = this.workspace_create_parent_dir() {
+                            this.create_workspace_note(parent, window, cx);
+                        }
+                    })),
+            )
+            .child(
+                Button::new("workspace-new-folder")
+                    .icon(IconName::Folder)
+                    .ghost()
+                    .compact()
+                    .tooltip(new_folder.clone())
+                    .aria_label(new_folder)
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        if let Some(parent) = this.workspace_create_parent_dir() {
+                            this.create_workspace_folder(parent, window, cx);
+                        }
+                    })),
+            )
+            .child(
+                Button::new("workspace-sort")
+                    .icon(IconName::SortAscending)
+                    .ghost()
+                    .compact()
+                    .tooltip(sort_label.clone())
+                    .aria_label(sort_label)
+                    .dropdown_menu(move |menu, _, _| {
+                        let mut menu = menu;
+                        for (mode, label) in sort_items.clone() {
+                            let editor = editor.clone();
+                            menu = menu.item(
+                                PopupMenuItem::new(label)
+                                    .checked(mode == current_sort)
+                                    .on_click(move |_, _, cx| {
+                                        editor.update(cx, |this, cx| {
+                                            this.set_files_sort_mode(mode, cx);
+                                        });
+                                    }),
+                            );
+                        }
+                        menu
+                    }),
+            )
+            .child(
+                Button::new("workspace-locate-file")
+                    .icon(IconName::Map)
+                    .ghost()
+                    .compact()
+                    .tooltip(locate.clone())
+                    .aria_label(locate)
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.locate_current_file_in_tree(cx);
+                    })),
+            )
+            .child(
+                Button::new("workspace-collapse-expand")
+                    .icon(collapse_icon)
+                    .ghost()
+                    .compact()
+                    .tooltip(collapse_expand.clone())
+                    .aria_label(collapse_expand)
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.toggle_collapse_expand_file_tree(cx);
+                    })),
+            )
+    }
+
+    /// 渲染书签面板工具栏：接通现有收藏切换；分组/排序/定位/折叠暂禁用。
+    fn render_bookmarks_toolbar(
+        &self,
+        i18n: &I18nSnapshot,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let can_toggle = self.knowledge_relative_path().is_some();
+        let bookmarked = self
+            .knowledge_relative_path()
+            .as_deref()
+            .is_some_and(|relative| self.knowledge.is_bookmarked(relative));
+        let toggle_label = if bookmarked {
+            i18n.t("knowledge_bookmark_remove", &[])
+        } else {
+            i18n.t("knowledge_bookmark_add", &[])
+        };
+        let unavailable = i18n.t("workspace_toolbar_unavailable", &[]);
+        let star = Button::new("knowledge-bookmark-toggle")
+            .icon(if bookmarked {
+                IconName::StarFill
+            } else {
+                IconName::Star
+            })
+            .ghost()
+            .compact()
+            .tooltip(toggle_label.clone())
+            .aria_label(toggle_label)
+            .disabled(!can_toggle)
+            .on_click(cx.listener(|this, _, _, cx| {
+                if let Some(relative) = this.knowledge_relative_path() {
+                    this.knowledge.toggle_bookmark(&relative);
+                    cx.notify();
+                }
+            }));
+
+        h_flex()
+            .w_full()
+            .items_center()
+            .justify_end()
+            .gap(px(2.0))
+            .child(star)
+            .child(
+                Button::new("knowledge-bookmark-new-group")
+                    .icon(IconName::Folder)
+                    .ghost()
+                    .compact()
+                    .tooltip(unavailable.clone())
+                    .aria_label(unavailable.clone())
+                    .disabled(true),
+            )
+            .child(
+                Button::new("knowledge-bookmark-sort")
+                    .icon(IconName::SortAscending)
+                    .ghost()
+                    .compact()
+                    .tooltip(unavailable.clone())
+                    .aria_label(unavailable.clone())
+                    .disabled(true),
+            )
+            .child(
+                Button::new("knowledge-bookmark-locate")
+                    .icon(IconName::Map)
+                    .ghost()
+                    .compact()
+                    .tooltip(unavailable.clone())
+                    .aria_label(unavailable.clone())
+                    .disabled(true),
+            )
+            .child(
+                Button::new("knowledge-bookmark-collapse")
+                    .icon(IconName::ChevronDown)
+                    .ghost()
+                    .compact()
+                    .tooltip(unavailable.clone())
+                    .aria_label(unavailable)
+                    .disabled(true),
+            )
+    }
+
     /// 渲染工作区文件面板。
     pub(super) fn render_workspace_panel(
         &mut self,
@@ -2110,66 +2422,36 @@ impl Editor {
                 }
             }
         };
-        // 侧栏顶部是标签栏：切换文件 / 搜索 / 标签 / 书签 / 链接。
+        // 侧栏顶部是图标 Tab + 齿轮；其下是各面板图标工具栏。
         let header_tabs = self.render_knowledge_tabs(theme, i18n, cx);
         let files_tab = !search_open
             && matches!(
                 self.knowledge.tab,
                 crate::editor::knowledge::KnowledgeTab::Files
-                    | crate::editor::knowledge::KnowledgeTab::Search
+            );
+        let bookmarks_tab = !search_open
+            && matches!(
+                self.knowledge.tab,
+                crate::editor::knowledge::KnowledgeTab::Bookmarks
             );
         let toolbar = if search_open {
+            // 搜索视图只保留关闭；其余控件在搜索面板体内。
             h_flex().w_full().items_center().justify_end().child(
                 Button::new("workspace-search-close")
-                    .label(i18n.t("workspace_search_close", &[]))
+                    .icon(IconName::Close)
+                    .ghost()
                     .compact()
+                    .tooltip(i18n.t("workspace_search_close", &[]))
+                    .aria_label(i18n.t("workspace_search_close", &[]))
                     .on_click(cx.listener(|this, _, _, cx| this.close_workspace_search(cx))),
             )
         } else if files_tab {
-            h_flex()
-                .w_full()
-                .items_center()
-                .justify_end()
-                .gap(px(6.0))
-                .child(
-                    Button::new("workspace-new-file")
-                        .label(i18n.t("workspace_new_file", &[]))
-                        .compact()
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            if let Some(parent) = this.workspace_create_parent_dir() {
-                                this.create_workspace_note(parent, window, cx);
-                            }
-                        })),
-                )
-                .child(
-                    Button::new("workspace-new-folder")
-                        .label(i18n.t("workspace_new_folder", &[]))
-                        .compact()
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            if let Some(parent) = this.workspace_create_parent_dir() {
-                                this.create_workspace_folder(parent, window, cx);
-                            }
-                        })),
-                )
-                .child(
-                    Button::new("workspace-refresh-index")
-                        .label(i18n.t("knowledge_refresh", &[]))
-                        .compact()
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.knowledge.rebuild_index();
-                            cx.notify();
-                        })),
-                )
+            self.render_files_toolbar(i18n, cx)
+        } else if bookmarks_tab {
+            self.render_bookmarks_toolbar(i18n, cx)
         } else {
-            h_flex().w_full().items_center().justify_end().child(
-                Button::new("workspace-refresh-index")
-                    .label(i18n.t("knowledge_refresh", &[]))
-                    .compact()
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.knowledge.rebuild_index();
-                        cx.notify();
-                    })),
-            )
+            // 标签等面板：工具栏可空（刷新索引暂隐）。
+            h_flex().w_full().items_center().justify_end()
         };
 
         Some(
@@ -2496,6 +2778,7 @@ impl Editor {
                     .flex_1()
                     .min_h(px(0.0))
                     .overflow_y_scroll()
+                    .track_scroll(&self.workspace.file_list_scroll)
                     .flex()
                     .flex_col()
                     .gap(px(1.0))
@@ -2955,12 +3238,17 @@ fn scan_workspace_dir_at(
     is_root: bool,
     max_entries: usize,
 ) -> Result<(WorkspaceTreeNode, bool)> {
-    let empty_node = || WorkspaceTreeNode {
-        id: file_node_id(path),
-        label: file_label(path),
-        kind: WorkspaceTreeKind::Directory(path.to_path_buf()),
-        children: Vec::new(),
-        loaded: true,
+    let empty_node = || {
+        let (mtime_ms, birthtime_ms) = read_path_times(path);
+        WorkspaceTreeNode {
+            id: file_node_id(path),
+            label: file_label(path),
+            kind: WorkspaceTreeKind::Directory(path.to_path_buf()),
+            children: Vec::new(),
+            loaded: true,
+            mtime_ms,
+            birthtime_ms,
+        }
     };
 
     if depth >= WORKSPACE_SCAN_MAX_DEPTH {
@@ -2995,6 +3283,11 @@ fn scan_workspace_dir_at(
         let Ok(file_type) = entry.file_type() else {
             continue;
         };
+        let (mtime_ms, birthtime_ms) = entry
+            .metadata()
+            .ok()
+            .map(|meta| times_from_metadata(&meta))
+            .unwrap_or((None, None));
         if file_type.is_dir() {
             if is_ignored_workspace_dir(&entry_path) {
                 continue;
@@ -3005,6 +3298,8 @@ fn scan_workspace_dir_at(
                 kind: WorkspaceTreeKind::Directory(entry_path),
                 children: Vec::new(),
                 loaded: depth + 1 >= WORKSPACE_SCAN_MAX_DEPTH,
+                mtime_ms,
+                birthtime_ms,
             });
         } else if file_type.is_file() && is_markdown_file(&entry_path) {
             children.push(WorkspaceTreeNode {
@@ -3013,18 +3308,16 @@ fn scan_workspace_dir_at(
                 kind: WorkspaceTreeKind::MarkdownFile(entry_path),
                 children: Vec::new(),
                 loaded: true,
+                mtime_ms,
+                birthtime_ms,
             });
         }
     }
 
-    children.sort_by(|left, right| {
-        let left_dir = matches!(left.kind, WorkspaceTreeKind::Directory(_));
-        let right_dir = matches!(right.kind, WorkspaceTreeKind::Directory(_));
-        right_dir
-            .cmp(&left_dir)
-            .then_with(|| left.label.to_lowercase().cmp(&right.label.to_lowercase()))
-    });
+    // 扫描阶段先按名称升序；真正模式在挂到 WorkspaceState 后再 `resort`。
+    sort_file_tree_children(&mut children, FilesSortMode::NameAsc);
 
+    let (mtime_ms, birthtime_ms) = read_path_times(path);
     Ok((
         WorkspaceTreeNode {
             id: file_node_id(path),
@@ -3032,6 +3325,8 @@ fn scan_workspace_dir_at(
             kind: WorkspaceTreeKind::Directory(path.to_path_buf()),
             children,
             loaded: true,
+            mtime_ms,
+            birthtime_ms,
         },
         truncated,
     ))
@@ -3175,6 +3470,79 @@ fn file_label(path: &Path) -> String {
 /// 按路径生成文件节点的稳定标识。
 fn file_node_id(path: &Path) -> String {
     format!("file:{}", path.to_string_lossy())
+}
+
+/// 从元数据提取修改/创建时间（毫秒）。
+fn times_from_metadata(meta: &fs::Metadata) -> (Option<u64>, Option<u64>) {
+    let mtime_ms = meta
+        .modified()
+        .ok()
+        .and_then(system_time_to_epoch_ms);
+    let birthtime_ms = meta
+        .created()
+        .ok()
+        .and_then(system_time_to_epoch_ms);
+    (mtime_ms, birthtime_ms)
+}
+
+/// 读取路径的修改/创建时间。
+fn read_path_times(path: &Path) -> (Option<u64>, Option<u64>) {
+    fs::metadata(path)
+        .ok()
+        .map(|meta| times_from_metadata(&meta))
+        .unwrap_or((None, None))
+}
+
+fn system_time_to_epoch_ms(time: std::time::SystemTime) -> Option<u64> {
+    time.duration_since(std::time::UNIX_EPOCH)
+        .ok()
+        .map(|elapsed| elapsed.as_millis() as u64)
+}
+
+/// 同级排序：目录优先，再按 `FilesSortMode`（对齐 Web）。
+fn sort_file_tree_children(children: &mut [WorkspaceTreeNode], mode: FilesSortMode) {
+    children.sort_by(|left, right| {
+        let left_dir = matches!(left.kind, WorkspaceTreeKind::Directory(_));
+        let right_dir = matches!(right.kind, WorkspaceTreeKind::Directory(_));
+        right_dir.cmp(&left_dir).then_with(|| match mode {
+            FilesSortMode::NameAsc => cmp_label_ci(left, right),
+            FilesSortMode::NameDesc => cmp_label_ci(right, left),
+            FilesSortMode::MtimeAsc => cmp_time(left.mtime_ms, right.mtime_ms)
+                .then_with(|| cmp_label_ci(left, right)),
+            FilesSortMode::MtimeDesc => cmp_time(right.mtime_ms, left.mtime_ms)
+                .then_with(|| cmp_label_ci(left, right)),
+            FilesSortMode::BirthtimeAsc => cmp_time(left.birthtime_ms, right.birthtime_ms)
+                .then_with(|| cmp_label_ci(left, right)),
+            FilesSortMode::BirthtimeDesc => cmp_time(right.birthtime_ms, left.birthtime_ms)
+                .then_with(|| cmp_label_ci(left, right)),
+        })
+    });
+}
+
+fn cmp_label_ci(left: &WorkspaceTreeNode, right: &WorkspaceTreeNode) -> std::cmp::Ordering {
+    left.label.to_lowercase().cmp(&right.label.to_lowercase())
+}
+
+fn cmp_time(left: Option<u64>, right: Option<u64>) -> std::cmp::Ordering {
+    left.unwrap_or(0).cmp(&right.unwrap_or(0))
+}
+
+/// 递归按模式重排整棵文件树。
+fn sort_file_tree_recursive(node: &mut WorkspaceTreeNode, mode: FilesSortMode) {
+    sort_file_tree_children(&mut node.children, mode);
+    for child in &mut node.children {
+        sort_file_tree_recursive(child, mode);
+    }
+}
+
+/// 收集文件树中已出现的目录节点 id（用于全部展开）。
+fn collect_directory_ids(node: &WorkspaceTreeNode, out: &mut Vec<String>) {
+    if matches!(node.kind, WorkspaceTreeKind::Directory(_)) {
+        out.push(node.id.clone());
+        for child in &node.children {
+            collect_directory_ids(child, out);
+        }
+    }
 }
 
 /// 按视口宽度计算工作区面板宽度（含上下限夹取）。
@@ -3332,6 +3700,8 @@ fn push_outline_heading(
         kind: WorkspaceTreeKind::Heading { line, level },
         children: Vec::new(),
         loaded: true,
+        mtime_ms: None,
+        birthtime_ms: None,
     };
 
     let siblings = if let Some((_, parent_path)) = stack.last() {
@@ -3382,13 +3752,13 @@ mod tests {
     use super::{
         SIDE_PANEL_MIN_WIDTH_WITH_BOTH, WORKSPACE_PANEL_RESIZE_MAX_WIDTH,
         WORKSPACE_PANEL_RESIZE_MIN_WIDTH, WORKSPACE_SCAN_MAX_DEPTH, WORKSPACE_SCAN_MAX_ENTRIES,
-        WORKSPACE_SEARCH_MAX_HITS, WorkspaceSearchOptions, WorkspaceSelection, WorkspaceState,
-        WorkspaceTreeKind, WorkspaceTreeNode, build_outline_tree, clamp_side_panel_width_with_both,
-        clamp_workspace_panel_resize_width, create_target_directory, find_outline_line,
-        flatten_file_tree, is_path_inside_root, load_workspace_directory, locate_source_match,
-        normalize_note_rename, outline_tree_item, prune_outline_state, scan_workspace_dir,
-        scan_workspace_dir_at, search_workspace, unique_child_name,
-        workspace_panel_width_for_viewport,
+        WORKSPACE_SEARCH_MAX_HITS, FilesSortMode, WorkspaceSearchOptions, WorkspaceSelection,
+        WorkspaceState, WorkspaceTreeKind, WorkspaceTreeNode, build_outline_tree,
+        clamp_side_panel_width_with_both, clamp_workspace_panel_resize_width,
+        create_target_directory, find_outline_line, flatten_file_tree, is_path_inside_root,
+        load_workspace_directory, locate_source_match, normalize_note_rename, outline_tree_item,
+        prune_outline_state, scan_workspace_dir, scan_workspace_dir_at, search_workspace,
+        sort_file_tree_children, unique_child_name, workspace_panel_width_for_viewport,
     };
     use std::collections::HashSet;
     use std::fs;
@@ -3628,6 +3998,54 @@ mod tests {
         assert_eq!(dragged_left, WORKSPACE_PANEL_RESIZE_MIN_WIDTH);
     }
 
+    /// 文件树同级排序：目录优先 + 名称升降序。
+    #[test]
+    fn sort_file_tree_children_dirs_first_by_name() {
+        let mut children = vec![
+            WorkspaceTreeNode {
+                id: "file:/docs/b.md".into(),
+                label: "b.md".into(),
+                kind: WorkspaceTreeKind::MarkdownFile(PathBuf::from("/docs/b.md")),
+                children: Vec::new(),
+                loaded: true,
+                mtime_ms: Some(20),
+                birthtime_ms: Some(2),
+            },
+            WorkspaceTreeNode {
+                id: "file:/docs/z".into(),
+                label: "z".into(),
+                kind: WorkspaceTreeKind::Directory(PathBuf::from("/docs/z")),
+                children: Vec::new(),
+                loaded: true,
+                mtime_ms: Some(5),
+                birthtime_ms: Some(5),
+            },
+            WorkspaceTreeNode {
+                id: "file:/docs/a.md".into(),
+                label: "a.md".into(),
+                kind: WorkspaceTreeKind::MarkdownFile(PathBuf::from("/docs/a.md")),
+                children: Vec::new(),
+                loaded: true,
+                mtime_ms: Some(10),
+                birthtime_ms: Some(1),
+            },
+        ];
+        sort_file_tree_children(&mut children, FilesSortMode::NameAsc);
+        assert_eq!(children[0].label, "z");
+        assert_eq!(children[1].label, "a.md");
+        assert_eq!(children[2].label, "b.md");
+
+        sort_file_tree_children(&mut children, FilesSortMode::NameDesc);
+        assert_eq!(children[0].label, "z");
+        assert_eq!(children[1].label, "b.md");
+        assert_eq!(children[2].label, "a.md");
+
+        sort_file_tree_children(&mut children, FilesSortMode::MtimeDesc);
+        assert_eq!(children[0].label, "z");
+        assert_eq!(children[1].label, "b.md");
+        assert_eq!(children[2].label, "a.md");
+    }
+
     /// 摊平只走展开的目录，折叠后子项不再出现。
     #[test]
     fn flatten_file_tree_follows_expanded_state() {
@@ -3642,6 +4060,8 @@ mod tests {
                     kind: WorkspaceTreeKind::Directory(PathBuf::from("/docs/empty")),
                     children: Vec::new(),
                     loaded: true,
+                    mtime_ms: None,
+                    birthtime_ms: None,
                 },
                 WorkspaceTreeNode {
                     id: "file:/docs/a.md".to_string(),
@@ -3649,9 +4069,13 @@ mod tests {
                     kind: WorkspaceTreeKind::MarkdownFile(PathBuf::from("/docs/a.md")),
                     children: Vec::new(),
                     loaded: true,
+                    mtime_ms: None,
+                    birthtime_ms: None,
                 },
             ],
             loaded: true,
+            mtime_ms: None,
+            birthtime_ms: None,
         };
 
         let mut collapsed = Vec::new();

@@ -31,18 +31,28 @@ pub(super) enum KnowledgeTab {
     Tags,
     /// 书签面板。
     Bookmarks,
-    /// 当前笔记的出链 / 回链。
+    /// 当前笔记的出链 / 回链（保留渲染与枚举；左栏 Tab 条暂不挂入口）。
+    #[allow(dead_code)]
     Links,
 }
 
 impl KnowledgeTab {
-    /// 面板顺序（也决定标签栏按钮顺序）。
+    /// 全量枚举（含已退出左栏 Tab 条的 Links，供内部/测试使用）。
+    #[allow(dead_code)]
     pub(super) const ALL: [Self; 5] = [
         Self::Files,
         Self::Search,
         Self::Tags,
         Self::Bookmarks,
         Self::Links,
+    ];
+
+    /// 左栏可见 Tab：文件 / 搜索 / 书签 / 标签（顺序对齐 Web）。
+    pub(super) const LEFT_TABS: [Self; 4] = [
+        Self::Files,
+        Self::Search,
+        Self::Bookmarks,
+        Self::Tags,
     ];
 
     /// 文案键。
@@ -53,6 +63,17 @@ impl KnowledgeTab {
             Self::Tags => "knowledge_tab_tags",
             Self::Bookmarks => "knowledge_tab_bookmarks",
             Self::Links => "knowledge_tab_links",
+        }
+    }
+
+    /// 左栏图标（无独立 Tag 资源时用 Asterisk 近似）。
+    fn icon(self) -> IconName {
+        match self {
+            Self::Files => IconName::Folder,
+            Self::Search => IconName::Search,
+            Self::Bookmarks => IconName::Star,
+            Self::Tags => IconName::Asterisk,
+            Self::Links => IconName::ExternalLink,
         }
     }
 }
@@ -238,7 +259,7 @@ impl KnowledgeState {
     }
 
     /// 是否已收藏某篇笔记。
-    fn is_bookmarked(&self, relative: &str) -> bool {
+    pub(super) fn is_bookmarked(&self, relative: &str) -> bool {
         self.bookmarks
             .bookmarks
             .iter()
@@ -246,7 +267,7 @@ impl KnowledgeState {
     }
 
     /// 收藏 / 取消收藏某篇笔记。
-    fn toggle_bookmark(&mut self, relative: &str) {
+    pub(super) fn toggle_bookmark(&mut self, relative: &str) {
         if self.is_bookmarked(relative) {
             self.bookmarks.remove(relative);
         } else {
@@ -400,7 +421,7 @@ impl Editor {
         }
     }
 
-    /// 渲染侧栏标签栏。
+    /// 渲染侧栏图标 Tab 条 + 右侧齿轮（打开偏好设置）。
     pub(super) fn render_knowledge_tabs(
         &self,
         theme: &Theme,
@@ -413,24 +434,41 @@ impl Editor {
         } else {
             self.knowledge.tab
         };
-        let tabs = KnowledgeTab::ALL.iter().copied().map(|tab| {
+        let tabs = KnowledgeTab::LEFT_TABS.iter().copied().map(|tab| {
+            let label = i18n.t(tab.label_key(), &[]);
             let button = Button::new(SharedString::from(format!("knowledge-tab-{tab:?}")))
-                .label(i18n.t(tab.label_key(), &[]));
+                .icon(tab.icon())
+                .ghost()
+                .compact()
+                .tooltip(label.clone())
+                .aria_label(label);
             let button = if tab == active {
-                button.primary()
+                button.selected(true)
             } else {
-                button.secondary()
+                button
             };
-            button.compact().on_click(
+            button.on_click(
                 cx.listener(move |this, _, window, cx| this.select_knowledge_tab(tab, window, cx)),
             )
         });
 
+        let gear_label = i18n.t("workspace_sidebar_settings", &[]);
+        let gear = Button::new("knowledge-sidebar-settings")
+            .icon(IconName::Settings)
+            .ghost()
+            .compact()
+            .tooltip(gear_label.clone())
+            .aria_label(gear_label)
+            .on_click(|_, _, cx| {
+                crate::config::preferences::open_preferences_window(cx);
+            });
+
         h_flex()
             .w_full()
-            .gap(px(4.0))
-            .flex_wrap()
-            .children(tabs)
+            .items_center()
+            .gap(px(2.0))
+            .child(h_flex().flex_1().items_center().gap(px(2.0)).children(tabs))
+            .child(gear)
             .into_any_element()
     }
 
@@ -597,25 +635,6 @@ impl Editor {
         }
 
         let current = self.knowledge_relative_path();
-        let bookmarked = current
-            .as_deref()
-            .is_some_and(|relative| self.knowledge.is_bookmarked(relative));
-        let toggle_label = if bookmarked {
-            i18n.t("knowledge_bookmark_remove", &[])
-        } else {
-            i18n.t("knowledge_bookmark_add", &[])
-        };
-        let toggle = Button::new("knowledge-bookmark-toggle")
-            .label(toggle_label)
-            .compact()
-            .secondary()
-            .on_click(cx.listener(|this, _, _, cx| {
-                if let Some(relative) = this.knowledge_relative_path() {
-                    this.knowledge.toggle_bookmark(&relative);
-                    cx.notify();
-                }
-            }));
-
         let entries = self.knowledge.bookmarks.bookmarks.clone();
         let mut list = div().w_full().flex().flex_col().gap(px(1.0));
         if entries.is_empty() {
@@ -659,20 +678,10 @@ impl Editor {
             .w_full()
             .flex_1()
             .min_h(px(0.0))
-            .flex()
-            .flex_col()
-            .gap(px(6.0))
+            .overflow_y_scrollbar()
             .px(px(8.0))
             .py(px(8.0))
-            .child(h_flex().w_full().child(toggle))
-            .child(
-                div()
-                    .w_full()
-                    .flex_1()
-                    .min_h(px(0.0))
-                    .overflow_y_scrollbar()
-                    .child(list),
-            )
+            .child(list)
             .into_any_element()
     }
 

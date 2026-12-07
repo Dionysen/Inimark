@@ -371,6 +371,18 @@
   "knowledge_tab_links": "双链",
   "workspace_new_file": "新建笔记",
   "workspace_new_folder": "新建文件夹",
+  "workspace_sort": "排序",
+  "workspace_sort_name_asc": "名称（A→Z）",
+  "workspace_sort_name_desc": "名称（Z→A）",
+  "workspace_sort_mtime_desc": "修改时间（新→旧）",
+  "workspace_sort_mtime_asc": "修改时间（旧→新）",
+  "workspace_sort_birthtime_desc": "创建时间（新→旧）",
+  "workspace_sort_birthtime_asc": "创建时间（旧→新）",
+  "workspace_locate_file": "定位当前文件",
+  "workspace_collapse_all": "全部折叠",
+  "workspace_expand_all": "全部展开",
+  "workspace_sidebar_settings": "偏好设置",
+  "workspace_toolbar_unavailable": "暂未实现",
   "workspace_untitled": "未命名",
   "workspace_ctx_add_file": "添加笔记",
   "workspace_ctx_add_folder": "添加文件夹",
@@ -401,3 +413,4 @@
   "knowledge_links_empty": "没有",
   "knowledge_tag_sort": "换排序"
 }
+

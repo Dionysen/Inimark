@@ -167,6 +167,7 @@ cargo check -p inimark --no-default-features
 | ID | 标题 | 状态 | 优先级 | 依赖 | 验收 | 验证 | Web / 备注 |
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | MIG-U-01 | 标题栏 / 状态栏 / 菜单 | done | P0 | — | 基本 chrome 可用 | 手工 | |
+| MIG-U-01a | 左栏图标 Tab + Files 工具栏 | done | P0 | — | Files/Search/Bookmarks/Tags 图标 Tab；新建/排序/定位/折叠展开；齿轮开偏好 | `cargo check -p inimark`；手工 | Links 暂退出左栏待重挂；刷新索引暂隐；U-02/U-03 仍 todo |
 | MIG-U-02 | 双侧栏容器 | todo | P0 | — | 左右可挂面板、可拖宽、可收起 | 手工 | `right-sidebar.ts` / tab-layout |
 | MIG-U-03 | 侧栏标签分配（设置） | todo | P1 | MIG-U-02 | 文件/搜索/书签/标签/大纲/图谱可分左右 | 改设置即时 | Appearance |
 | MIG-U-04 | 沉浸：自动隐藏标题栏/状态栏 | partial | P1 | — | 与设置一致 | 手工 | rumark 有部分 |
@@ -266,11 +267,11 @@ cargo check -p inimark --no-default-features
 
 按「可测可交付、解锁面最大」排序：
 
-1. **MIG-F-04** 手动保存冲突确认（F-02/03 已落地，quiet 已拦写）  
-2. **MIG-K-04 / K-06** `[[` 补全 + 正文点击跳转  
-3. **MIG-V-08** 树剪贴板（下一档库面板）  
-4. **MIG-R-02** 图谱画布最小可用（先局部视图 + 点击打开）  
-5. **MIG-U-02** 双侧栏（为图谱/AI 留位）  
+1. **MIG-U-02** 双侧栏（左栏 chrome 已齐，下一步挂右栏给大纲/图谱/AI）  
+2. **MIG-F-04** 手动保存冲突确认（F-02/03 已落地，quiet 已拦写）  
+3. **MIG-K-04 / K-06** `[[` 补全 + 正文点击跳转  
+4. **MIG-V-08** 树剪贴板（下一档库面板）  
+5. **MIG-R-02** 图谱画布最小可用（先局部视图 + 点击打开）  
 
 每条建议的 PR 标题风格：`feat: …` / `fix: …`（与仓库现有 log 一致）。
 
