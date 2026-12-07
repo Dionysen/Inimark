@@ -7,6 +7,9 @@
 > `packages/**`（编辑器与 UI 包）、`crates/inimark-ssg`（发布器）。
 >
 > 阶段标记：**P0** = 纯 Rust 首版必须可用；**P1** = 第二批；**P2** = 后续。
+>
+> **逐条迁移工作清单**（状态 / 依赖 / 验收 / 验证）：见 [`migration-backlog.md`](./migration-backlog.md)。
+> 本文件保留产品能力总表；开工与勾选进度以 backlog 为准。
 
 ---
 
@@ -252,6 +255,8 @@
 ---
 
 ## 15. 当前进度（随代码更新）
+
+> 条目级状态请看 [`migration-backlog.md`](./migration-backlog.md)。下表只保留小节级概览。
 
 | 小节 | 状态 | 说明 |
 | --- | --- | --- |

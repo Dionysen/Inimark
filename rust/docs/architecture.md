@@ -71,6 +71,9 @@ crates/inimark-ssg        静态站生成与本地预览
 
 ## 4. 分阶段落地
 
+可交付切片与勾选状态见 [`migration-backlog.md`](./migration-backlog.md)（按 W0–W8 波次）。
+阶段只描述架构顺序；**是否开工 / 是否完成以 backlog 条目为准**。
+
 ### 阶段 0：骨架与需求基线（本次完成）
 
 - 建立 `rust/` 工作区：`apps/inimark-rs`、`crates/inimark-core`、`crates/inimark-ssg`。
