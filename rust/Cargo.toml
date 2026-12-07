@@ -1,0 +1,49 @@
+# Inimark 纯 Rust 工作区根。
+# [profile.*] 只能在 workspace 根定义，因此本文件既是工作区根，也只放共享配置。
+[workspace]
+resolver = "2"
+members = ["apps/inimark-rs", "crates/inimark-core", "crates/inimark-ssg"]
+
+[workspace.package]
+edition = "2024"
+license = "MIT"
+version = "1.1.0"
+
+[workspace.dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "net"] }
+axum = "0.8"
+tower-http = { version = "0.6", features = ["fs", "set-header"] }
+tower = "0.5"
+ignore = "0.4"
+
+# 本 crate 开一档优化：块布局、文本测量与逐帧重绘这些热路径在 opt-level 0 下慢
+# 一个数量级；opt-level 1 相比 2 的运行时差别很小，但增量编译快得多。
+[profile.dev]
+opt-level = 1
+
+# 框架 crate 单独提到最高档：渲染与布局的每次调用都压在它们的开销上。
+[profile.dev.package]
+rgpui = { opt-level = 3 }
+rgpui-macros = { opt-level = 3 }
+
+# 日常 `cargo run` 也把其余依赖按优化编译：Markdown 解析、tree-sitter 高亮、数学
+# 与 Mermaid 渲染这些库在 opt-level 0 下开销明显，首屏会逐行刷出、拖动时也掉帧。
+[profile.dev.package."*"]
+opt-level = 2
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+strip = true
+
+# size 档：只用于打安装包（构建慢，体积最小）。
+[profile.size]
+inherits = "release"
+opt-level = "z"
+lto = true
+codegen-units = 1
+strip = true

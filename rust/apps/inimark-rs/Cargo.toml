@@ -1,0 +1,108 @@
+[package]
+name = "inimark"
+version = "1.1.0"
+edition = "2024"
+license = "Apache-2.0"
+description = "Inimark：基于 rgpui 的纯 Rust 块式 Markdown 编辑器"
+
+# Inimark：基于 rgpui 的纯 Rust 块式 Markdown 编辑器。
+# 重型特性（代码高亮/tree-sitter 等）由 `#[cfg(feature = ...)]` 自动裁剪对应模块。
+
+[dependencies]
+anyhow = "1"
+base64 = "0.23"
+uuid = "1.23"
+rgpui = { version="1.8.6", features = ["inspector"] }
+rgpui-platform = { version="1.8.6" }
+unicode-segmentation = "1.13"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+schemars = "1"
+futures = "0.3"
+toml = "1"
+url = "2"
+pulldown-cmark = "0.13"
+cssparser = "0.37"
+directories = "6"
+ignore = "0.4"
+inimark-core = { path = "../../crates/inimark-core" }
+ratex-layout = "0.1.9"
+ratex-parser = "0.1.9"
+ratex-svg = { version = "0.1.9", features = ["embed-fonts", "standalone"] }
+# rgpui 扩展组件库；ui feature 提供更新对话框与状态栏进度模型。
+# 直接使用 github 源码（不再发 crates.io）；本地改动先推到 launcher-rs/rgpui-extra main。
+rgpui-extra = { git = "https://github.com/launcher-rs/rgpui-extra.git", features = ["ui"] }
+# Mermaid 渲染库由独立仓 launcher-rs/mermaid-renderer 维护，已发布到 crates.io。
+# 本地联调：在 [patch.crates-io] 里临时指向旁边 checkout 的该仓，不要长期改回 git 依赖。
+mermaid-renderer = "0.1"
+reqwest = { version = "0.13", default-features = false, features = ["blocking", "default-tls"] }
+# 检查更新：解压 GitHub Release 的单文件 zip 包（原先仅测试用，现正式构建也需要）。
+zip = "2"
+sys-locale = "0.3"
+docx-rs = { version = "0.4", optional = true }
+printpdf = { version = "0.12", default-features = false, features = ["text_layout"], optional = true }
+# 导出嵌图解码用：已在依赖树内（docx-rs/rgpui 均引入），不新增编译负担。
+image = { version = "0.25", optional = true, default-features = false, features = ["png", "jpeg", "gif", "bmp", "tiff", "webp"] }
+# Mermaid 导出栅格化用：resvg/usvg 已由 rgpui 引入同一版本，显式声明仅供导出路径直接调用。
+# feature 与 rgpui 的引入口径保持一致（不额外开 svgz / writer）。
+resvg = { version = "0.48", optional = true, default-features = false, features = ["text", "system-fonts", "memmap-fonts", "raster-images"] }
+usvg = { version = "0.48", optional = true, default-features = false, features = ["text", "system-fonts", "memmap-fonts"] }
+tree-sitter = { version = "=0.26.12", optional = true }
+tree-sitter-highlight = { version = "=0.26.12", optional = true }
+tree-sitter-rust = { version = "=0.24.2", optional = true }
+tree-sitter-javascript = { version = "=0.25.0", optional = true }
+tree-sitter-typescript = { version = "=0.23.2", optional = true }
+tree-sitter-json = { version = "=0.24.8", optional = true }
+tree-sitter-md = { version = "=0.5.3", optional = true }
+tree-sitter-bash = { version = "=0.25.1", optional = true }
+tree-sitter-c = { version = "=0.24.2", optional = true }
+tree-sitter-cpp = { version = "=0.23.4", optional = true }
+tree-sitter-c-sharp = { version = "=0.23.5", optional = true }
+tree-sitter-css = { version = "=0.25.0", optional = true }
+tree-sitter-go = { version = "=0.25.0", optional = true }
+tree-sitter-html = { version = "=0.23.2", optional = true }
+tree-sitter-java = { version = "=0.23.5", optional = true }
+tree-sitter-php = { version = "=0.24.2", optional = true }
+tree-sitter-python = { version = "=0.25.0", optional = true }
+tree-sitter-ruby = { version = "=0.23.1", optional = true }
+tree-sitter-yaml = { version = "=0.7.2", optional = true }
+tree-sitter-toml = { package = "adot-tree-sitter-toml", version = "=0.1.0", optional = true }
+
+[features]
+default = ["code-highlight-core", "code-highlight-official", "code-highlight-config", "html-native", "export-pdf", "export-docx"]
+# 导出功能按格式独立门控：最小构建用 `--no-default-features` 裁掉两者。
+export-pdf = ["dep:printpdf", "dep:image", "dep:resvg", "dep:usvg"]
+export-docx = ["dep:docx-rs", "dep:image", "dep:resvg", "dep:usvg"]
+code-highlight-core = ["dep:tree-sitter", "dep:tree-sitter-highlight"]
+html-native = ["dep:tree-sitter", "dep:tree-sitter-html"]
+code-highlight-official = [
+    "code-highlight-core",
+    "dep:tree-sitter-rust",
+    "dep:tree-sitter-javascript",
+    "dep:tree-sitter-typescript",
+    "dep:tree-sitter-json",
+    "dep:tree-sitter-md",
+    "dep:tree-sitter-bash",
+    "dep:tree-sitter-c",
+    "dep:tree-sitter-cpp",
+    "dep:tree-sitter-c-sharp",
+    "dep:tree-sitter-css",
+    "dep:tree-sitter-go",
+    "dep:tree-sitter-html",
+    "dep:tree-sitter-java",
+    "dep:tree-sitter-php",
+    "dep:tree-sitter-python",
+    "dep:tree-sitter-ruby",
+    "dep:tree-sitter-yaml",
+]
+code-highlight-config = ["dep:tree-sitter-toml"]
+
+[target.'cfg(windows)'.dependencies]
+winreg = "0.56"
+
+[target.'cfg(windows)'.build-dependencies]
+embed-resource = "3.0.12"
+
+[dev-dependencies]
+rgpui = { version="1.8.6", features = ["test-support"] }
+rgpui-platform = { version="1.8.6", features = ["test-support"] }

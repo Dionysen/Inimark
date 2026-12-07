@@ -1,0 +1,1716 @@
+use std::cell::RefCell;
+use std::ops::Range;
+use std::rc::Rc;
+
+use rgpui::*;
+
+use super::{Block, InlineFootnoteHit, InlineLinkHit, code_highlight_color};
+use crate::components::HtmlCssColor;
+use crate::theme::ThemeDimensions;
+
+const SOURCE_LINE_NUMBER_MIN_DIGITS: usize = 2;
+const SOURCE_LINE_NUMBER_GAP: f32 = 12.0;
+const SOURCE_LINE_NUMBER_DIGIT_WIDTH_RATIO: f32 = 0.62;
+
+/// 统计源码行数。
+fn source_line_count(text: &str) -> usize {
+    text.split('\n').count().max(1)
+}
+
+/// 计算源码行号槽宽度。
+fn source_line_number_gutter_width(line_count: usize, font_size: Pixels) -> Pixels {
+    let digits = line_count
+        .max(1)
+        .to_string()
+        .len()
+        .max(SOURCE_LINE_NUMBER_MIN_DIGITS);
+    px(digits as f32 * f32::from(font_size) * SOURCE_LINE_NUMBER_DIGIT_WIDTH_RATIO)
+        + px(SOURCE_LINE_NUMBER_GAP)
+}
+
+/// 扣除行号槽后的文本边界。
+fn source_text_bounds(bounds: Bounds<Pixels>, gutter_width: Pixels) -> Bounds<Pixels> {
+    if gutter_width <= px(0.0) {
+        return bounds;
+    }
+
+    let max_gutter = (f32::from(bounds.size.width) - 1.0).max(0.0);
+    let gutter_width = px(f32::from(gutter_width).min(max_gutter));
+    Bounds::new(
+        point(bounds.origin.x + gutter_width, bounds.origin.y),
+        size(
+            (bounds.size.width - gutter_width).max(px(1.0)),
+            bounds.size.height,
+        ),
+    )
+}
+
+/// 计算各行顶部偏移。
+fn source_line_number_tops(lines: &[WrappedLine], line_height: Pixels) -> Vec<Pixels> {
+    let mut tops = Vec::with_capacity(lines.len());
+    let mut y = Pixels::default();
+    for line in lines {
+        tops.push(y);
+        y += wrapped_line_height(line, line_height);
+    }
+    tops
+}
+
+/// 构建行内文本跑。
+fn build_text_runs(
+    input: &Block,
+    rendered_text: &SharedString,
+    base_run: &TextRun,
+    underline_thickness: Pixels,
+    link_color: Hsla,
+    code_bg: Hsla,
+    show_inline_code_backgrounds: bool,
+) -> Vec<TextRun> {
+    let spans = input.inline_spans();
+    let mut boundaries = vec![0, rendered_text.len()];
+    for span in spans {
+        boundaries.push(span.range.start);
+        boundaries.push(span.range.end);
+    }
+    if let Some(marked_range) = input.marked_range.as_ref() {
+        boundaries.push(marked_range.start);
+        boundaries.push(marked_range.end);
+    }
+    boundaries.sort_unstable();
+    boundaries.dedup();
+
+    let marked_range = input.marked_range.as_ref();
+    let mut runs = Vec::new();
+    let mut span_idx = 0usize;
+    for boundary_pair in boundaries.windows(2) {
+        let start = boundary_pair[0];
+        let end = boundary_pair[1];
+        if start >= end {
+            continue;
+        }
+
+        // 片段按升序存放且边界已排序，故可用单一下标推进，无需逐边界重扫。
+        while span_idx < spans.len() && spans[span_idx].range.end <= start {
+            span_idx += 1;
+        }
+        let active_span = spans
+            .get(span_idx)
+            .filter(|span| span.range.start <= start && start < span.range.end);
+
+        let inline_style = active_span.map(|s| s.style).unwrap_or_default();
+        let html_style = active_span.and_then(|s| s.html_style);
+        let is_link = active_span.map(|s| s.link.is_some()).unwrap_or(false);
+        let is_footnote = active_span.map(|s| s.footnote.is_some()).unwrap_or(false);
+        let is_marked = marked_range
+            .map(|range| start < range.end && range.start < end)
+            .unwrap_or(false);
+
+        let mut font = base_run.font.clone();
+        if inline_style.code {
+            font = crate::theme::code_text_font();
+        }
+        if inline_style.bold && font.weight < FontWeight::BOLD {
+            font.weight = FontWeight::BOLD;
+        }
+        if inline_style.italic {
+            font.style = FontStyle::Italic;
+        }
+
+        let mut run_color = if is_link || is_footnote {
+            link_color
+        } else {
+            base_run.color
+        };
+        if let Some(style) = html_style
+            && let Some(color) = style.color
+        {
+            run_color = html_css_color_to_hsla(color, run_color);
+        }
+        let underline = (inline_style.underline || is_marked || is_link || is_footnote).then_some(
+            UnderlineStyle {
+                color: Some(run_color),
+                thickness: underline_thickness,
+                wavy: false,
+            },
+        );
+        let strikethrough = inline_style.strikethrough.then_some(StrikethroughStyle {
+            color: Some(run_color),
+            thickness: underline_thickness,
+        });
+
+        let mut background_color = if show_inline_code_backgrounds && inline_style.code {
+            Some(code_bg)
+        } else {
+            base_run.background_color
+        };
+        if let Some(style) = html_style
+            && let Some(color) = style.background_color
+        {
+            background_color = Some(html_css_color_to_hsla(color, run_color));
+        }
+
+        runs.push(TextRun {
+            len: end - start,
+            font,
+            font_size: None,
+            color: run_color,
+            background_color,
+            underline,
+            strikethrough,
+        });
+    }
+
+    if runs.is_empty() {
+        vec![base_run.clone()]
+    } else {
+        runs
+    }
+}
+
+/// 把 HTML CSS 颜色转为显示色。
+fn html_css_color_to_hsla(color: HtmlCssColor, current_color: Hsla) -> Hsla {
+    match color {
+        HtmlCssColor::CurrentColor => current_color,
+        HtmlCssColor::Rgba(color) => Hsla::from(Rgba {
+            r: color.red as f32 / 255.0,
+            g: color.green as f32 / 255.0,
+            b: color.blue as f32 / 255.0,
+            a: color.alpha.clamp(0.0, 1.0),
+        }),
+    }
+}
+
+/// 构建代码文本跑。
+fn build_code_text_runs(
+    input: &Block,
+    rendered_text: &SharedString,
+    base_run: &TextRun,
+    underline_thickness: Pixels,
+    theme: &Theme,
+) -> Vec<TextRun> {
+    let highlight_spans = input
+        .code_highlight_result()
+        .map(|r| r.spans.as_slice())
+        .unwrap_or(&[]);
+    let mut boundaries = vec![0, rendered_text.len()];
+    for span in highlight_spans {
+        boundaries.push(span.range.start);
+        boundaries.push(span.range.end);
+    }
+    if let Some(marked_range) = input.marked_range.as_ref() {
+        boundaries.push(marked_range.start);
+        boundaries.push(marked_range.end);
+    }
+    boundaries.sort_unstable();
+    boundaries.dedup();
+
+    let marked_range = input.marked_range.as_ref();
+    let mut runs = Vec::new();
+    let mut span_idx = 0usize;
+    for boundary_pair in boundaries.windows(2) {
+        let start = boundary_pair[0];
+        let end = boundary_pair[1];
+        if start >= end {
+            continue;
+        }
+
+        let is_marked = marked_range
+            .map(|range| start < range.end && range.start < end)
+            .unwrap_or(false);
+        while span_idx < highlight_spans.len() && highlight_spans[span_idx].range.end <= start {
+            span_idx += 1;
+        }
+        let run_color = highlight_spans
+            .get(span_idx)
+            .filter(|span| span.range.start <= start && start < span.range.end)
+            .map(|span| code_highlight_color(theme, span.class))
+            .unwrap_or(base_run.color);
+
+        runs.push(TextRun {
+            len: end - start,
+            font: base_run.font.clone(),
+            font_size: base_run.font_size,
+            color: run_color,
+            background_color: base_run.background_color,
+            underline: is_marked.then_some(UnderlineStyle {
+                color: Some(run_color),
+                thickness: underline_thickness,
+                wavy: false,
+            }),
+            strikethrough: None,
+        });
+    }
+
+    if runs.is_empty() {
+        vec![base_run.clone()]
+    } else {
+        runs
+    }
+}
+
+/// 计算硬换行每段的字节范围，索引 `i` 对应 `shape_text` 生成的第 `i` 个 `WrappedLine`。
+pub(super) fn hard_line_ranges(text: &str) -> Vec<Range<usize>> {
+    let mut ranges = Vec::new();
+    let mut start = 0;
+    for (idx, _) in text.match_indices('\n') {
+        ranges.push(start..idx);
+        start = idx + 1;
+    }
+    ranges.push(start..text.len());
+    ranges
+}
+
+/// 把扁平可见偏移映射为行索引与行内偏移。
+pub(super) fn line_index_for_offset(ranges: &[Range<usize>], offset: usize) -> (usize, usize) {
+    let clamped = offset.min(ranges.last().map(|r| r.end).unwrap_or(0));
+    for (i, range) in ranges.iter().enumerate() {
+        if clamped <= range.end {
+            return (i, clamped.saturating_sub(range.start));
+        }
+    }
+    let last = ranges.len() - 1;
+    (last, ranges[last].len())
+}
+
+/// 取对齐后的行左坐标。
+pub(crate) fn aligned_line_left(
+    line: &WrappedLine,
+    bounds: Bounds<Pixels>,
+    align: TextAlign,
+) -> Pixels {
+    let slack = (bounds.size.width - line.width()).max(px(0.0));
+    // `Start`/`End` 是逻辑对齐，本编辑器只排 LTR 内容，按 LTR 解析成左/右。
+    match align {
+        TextAlign::Left | TextAlign::Start => bounds.left(),
+        TextAlign::Center => bounds.left() + slack / 2.0,
+        TextAlign::Right | TextAlign::End => bounds.left() + slack,
+    }
+}
+
+/// 取折行高度。
+pub(super) fn wrapped_line_height(line: &WrappedLine, line_height: Pixels) -> Pixels {
+    line.size(line_height).height
+}
+
+/// 取折行顶部偏移。
+pub(super) fn wrapped_line_top(
+    lines: &[WrappedLine],
+    line_height: Pixels,
+    line_idx: usize,
+) -> Pixels {
+    lines.iter().take(line_idx).fold(px(0.0), |height, line| {
+        height + wrapped_line_height(line, line_height)
+    })
+}
+
+/// 按纵坐标取所在折行。
+pub(super) fn wrapped_line_for_y(
+    lines: &[WrappedLine],
+    line_height: Pixels,
+    relative_y: Pixels,
+) -> Option<(usize, Pixels)> {
+    if lines.is_empty() {
+        return None;
+    }
+
+    let mut top = px(0.0);
+    for (line_idx, line) in lines.iter().enumerate() {
+        let height = wrapped_line_height(line, line_height);
+        if relative_y < top + height || line_idx + 1 == lines.len() {
+            return Some((line_idx, (relative_y - top).max(px(0.0))));
+        }
+        top += height;
+    }
+
+    Some((lines.len() - 1, px(0.0)))
+}
+
+/// 取折行边界偏移。
+fn wrap_boundary_offset(line: &WrappedLine, wrap_idx: usize) -> Option<usize> {
+    let boundary = line.wrap_boundaries().get(wrap_idx)?;
+    let run = line.unwrapped_layout.runs.get(boundary.run_ix)?;
+    let glyph = run.glyphs.get(boundary.glyph_ix)?;
+    Some(glyph.index)
+}
+
+/// 取折行各子行偏移。
+fn wrapped_row_offsets(line: &WrappedLine) -> Vec<usize> {
+    let mut offsets = Vec::with_capacity(line.wrap_boundaries().len() + 2);
+    offsets.push(0);
+    for wrap_idx in 0..line.wrap_boundaries().len() {
+        if let Some(offset) = wrap_boundary_offset(line, wrap_idx) {
+            offsets.push(offset.min(line.len()));
+        }
+    }
+    offsets.push(line.len());
+    offsets.dedup();
+    offsets
+}
+
+/// 取子行起始横坐标。
+fn wrapped_row_origin_x(
+    line: &WrappedLine,
+    bounds: Bounds<Pixels>,
+    align: TextAlign,
+    row_start: usize,
+    row_end: usize,
+) -> Pixels {
+    let row_width =
+        line.unwrapped_layout.x_for_index(row_end) - line.unwrapped_layout.x_for_index(row_start);
+    let align_width = line.width();
+    let slack = (align_width - row_width).max(px(0.0));
+    let line_left = aligned_line_left(line, bounds, align);
+    // `Start`/`End` 是逻辑对齐，本编辑器只排 LTR 内容，按 LTR 解析成左/右。
+    match align {
+        TextAlign::Left | TextAlign::Start => line_left,
+        TextAlign::Center => line_left + slack / 2.0,
+        TextAlign::Right | TextAlign::End => line_left + slack,
+    }
+}
+
+/// 取偏移对应的绘制位置。
+pub(super) fn position_for_offset(
+    line: &WrappedLine,
+    offset: usize,
+    line_height: Pixels,
+    prefer_next_wrap_start: bool,
+) -> Option<Point<Pixels>> {
+    let offsets = wrapped_row_offsets(line);
+    for row_idx in 0..offsets.len().saturating_sub(1) {
+        let row_start = offsets[row_idx];
+        let row_end = offsets[row_idx + 1];
+        let is_start_of_wrapped_row = prefer_next_wrap_start && row_idx > 0 && offset == row_start;
+        if is_start_of_wrapped_row || (offset >= row_start && offset < row_end) {
+            let row_start_x = line.unwrapped_layout.x_for_index(row_start);
+            let x = line.unwrapped_layout.x_for_index(offset) - row_start_x;
+            return Some(point(x, line_height * row_idx as f32));
+        }
+    }
+
+    line.position_for_index(offset, line_height)
+}
+
+/// 取偏移对应的光标边界。
+pub(super) fn cursor_bounds_for_offset(
+    lines: &[WrappedLine],
+    bounds: Bounds<Pixels>,
+    line_height: Pixels,
+    text: &str,
+    offset: usize,
+    align: TextAlign,
+    cursor_width: Pixels,
+) -> Option<Bounds<Pixels>> {
+    let ranges = hard_line_ranges(text);
+    let (line_idx, offset_in_line) = line_index_for_offset(&ranges, offset);
+    let layout = lines.get(line_idx)?;
+    let origin_x = aligned_line_left(layout, bounds, align);
+    let cursor_pos = position_for_offset(layout, offset_in_line, line_height, true)?;
+    let y_offset = bounds.top() + wrapped_line_top(lines, line_height, line_idx);
+    Some(Bounds::new(
+        point(origin_x + cursor_pos.x, y_offset + cursor_pos.y),
+        size(cursor_width, line_height),
+    ))
+}
+
+/// 取范围对应的绘制边界。
+pub(super) fn range_bounds(
+    lines: &[WrappedLine],
+    bounds: Bounds<Pixels>,
+    line_height: Pixels,
+    text: &str,
+    range: Range<usize>,
+    align: TextAlign,
+) -> Option<Bounds<Pixels>> {
+    let segments = range_segment_bounds(lines, bounds, line_height, text, range.clone(), align);
+    if segments.is_empty() {
+        return cursor_bounds_for_offset(
+            lines,
+            bounds,
+            line_height,
+            text,
+            range.start,
+            align,
+            px(1.0),
+        );
+    }
+
+    let mut union = segments[0];
+    for segment in segments.iter().skip(1) {
+        union = Bounds::from_corners(
+            point(
+                union.left().min(segment.left()),
+                union.top().min(segment.top()),
+            ),
+            point(
+                union.right().max(segment.right()),
+                union.bottom().max(segment.bottom()),
+            ),
+        );
+    }
+    Some(union)
+}
+
+/// 取硬行内范围片段边界。
+fn range_segment_bounds_for_hard_line(
+    lines: &[WrappedLine],
+    bounds: Bounds<Pixels>,
+    line_height: Pixels,
+    line_idx: usize,
+    start_offset: usize,
+    end_offset: usize,
+    align: TextAlign,
+) -> Vec<Bounds<Pixels>> {
+    let Some(line) = lines.get(line_idx) else {
+        return Vec::new();
+    };
+    let line_top = bounds.top() + wrapped_line_top(lines, line_height, line_idx);
+    let offsets = wrapped_row_offsets(line);
+    let mut segments = Vec::new();
+
+    for row_idx in 0..offsets.len().saturating_sub(1) {
+        let row_start = offsets[row_idx];
+        let row_end = offsets[row_idx + 1];
+        let seg_start = start_offset.max(row_start).min(row_end);
+        let seg_end = end_offset.min(row_end).max(row_start);
+        if seg_start >= seg_end {
+            continue;
+        }
+
+        let row_start_x = line.unwrapped_layout.x_for_index(row_start);
+        let start_x = line.unwrapped_layout.x_for_index(seg_start) - row_start_x;
+        let end_x = line.unwrapped_layout.x_for_index(seg_end) - row_start_x;
+        let origin_x = wrapped_row_origin_x(line, bounds, align, row_start, row_end);
+        let y = line_top + line_height * row_idx as f32;
+        segments.push(Bounds::from_corners(
+            point(origin_x + start_x, y),
+            point(origin_x + end_x, y + line_height),
+        ));
+    }
+
+    segments
+}
+
+/// 取范围片段边界列表。
+pub(super) fn range_segment_bounds(
+    lines: &[WrappedLine],
+    bounds: Bounds<Pixels>,
+    line_height: Pixels,
+    text: &str,
+    range: Range<usize>,
+    align: TextAlign,
+) -> Vec<Bounds<Pixels>> {
+    if range.start >= range.end || lines.is_empty() {
+        return Vec::new();
+    }
+
+    let ranges = hard_line_ranges(text);
+    let (start_line, start_offset) = line_index_for_offset(&ranges, range.start);
+    let (end_line, end_offset) = line_index_for_offset(&ranges, range.end);
+    let mut segments = Vec::new();
+
+    for (line_idx, hard_range) in ranges
+        .iter()
+        .enumerate()
+        .take(end_line + 1)
+        .skip(start_line)
+    {
+        let line_start = if line_idx == start_line {
+            start_offset
+        } else {
+            0
+        };
+        let line_end = if line_idx == end_line {
+            end_offset
+        } else {
+            hard_range.len()
+        };
+        segments.extend(range_segment_bounds_for_hard_line(
+            lines,
+            bounds,
+            line_height,
+            line_idx,
+            line_start,
+            line_end,
+            align,
+        ));
+    }
+
+    segments
+}
+
+/// 判断点是否在边界内。
+fn point_inside_bounds(bounds: Bounds<Pixels>, position: Point<Pixels>) -> bool {
+    position.x >= bounds.left()
+        && position.x < bounds.right()
+        && position.y >= bounds.top()
+        && position.y < bounds.bottom()
+}
+
+/// 取指针位置的链接命中。
+pub(crate) fn link_at_position<'a>(
+    input: &'a Block,
+    lines: &[WrappedLine],
+    bounds: Bounds<Pixels>,
+    line_height: Pixels,
+    position: Point<Pixels>,
+) -> Option<&'a InlineLinkHit> {
+    if input.is_source_raw_mode()
+        || input.rendered_text().is_empty()
+        || lines.is_empty()
+        || position.y < bounds.top()
+        || position.y >= bounds.bottom()
+    {
+        return None;
+    }
+
+    let text = input.rendered_text();
+    let align = input.text_align();
+
+    for span in input.inline_spans() {
+        let Some(link) = span.link.as_ref() else {
+            continue;
+        };
+        if span.range.is_empty() {
+            continue;
+        }
+
+        for link_bounds in
+            range_segment_bounds(lines, bounds, line_height, text, span.range.clone(), align)
+        {
+            if point_inside_bounds(link_bounds, position) {
+                return Some(link);
+            }
+        }
+    }
+
+    None
+}
+
+/// 取指针位置的脚注命中。
+pub(crate) fn footnote_at_position<'a>(
+    input: &'a Block,
+    lines: &[WrappedLine],
+    bounds: Bounds<Pixels>,
+    line_height: Pixels,
+    position: Point<Pixels>,
+) -> Option<&'a InlineFootnoteHit> {
+    if input.is_source_raw_mode()
+        || input.rendered_text().is_empty()
+        || lines.is_empty()
+        || position.y < bounds.top()
+        || position.y >= bounds.bottom()
+    {
+        return None;
+    }
+
+    let text = input.rendered_text();
+    let align = input.text_align();
+
+    for span in input.inline_spans() {
+        let Some(footnote) = span.footnote.as_ref() else {
+            continue;
+        };
+        if span.range.is_empty() {
+            continue;
+        }
+
+        for footnote_bounds in
+            range_segment_bounds(lines, bounds, line_height, text, span.range.clone(), align)
+        {
+            if point_inside_bounds(footnote_bounds, position) {
+                return Some(footnote);
+            }
+        }
+    }
+
+    None
+}
+
+/// 渲染块行内格式文本并带选区高亮与闪烁光标的自定义底层 [`Element`]。
+///
+/// 支持多行文本（代码块使用），经硬 `\n` 断行。每处 `\n` 由文本塑形器生成独立 `WrappedLine`。
+pub struct TextBlockElement {
+    input: Entity<Block>,
+    is_placeholder: bool,
+    placeholder_text: Option<SharedString>,
+    placeholder_color: Option<Hsla>,
+}
+
+/// 用于编辑围栏代码块信息串的单行文本元素。
+pub struct CodeLanguageBarElement {
+    input: Entity<Block>,
+    placeholder: SharedString,
+}
+
+impl CodeLanguageBarElement {
+    /// 新建代码语言输入元素。
+    pub fn new(input: Entity<Block>, placeholder: SharedString) -> Self {
+        Self { input, placeholder }
+    }
+}
+
+/// 代码语言输入的预绘制状态。
+pub struct CodeLanguageBarPrepaintState {
+    line: Option<ShapedLine>,
+    cursor: Option<PaintQuad>,
+    selection: Option<PaintQuad>,
+    hitbox: Option<Hitbox>,
+}
+
+impl IntoElement for CodeLanguageBarElement {
+    type Element = Self;
+
+    /// 转为元素。
+    fn into_element(self) -> Self::Element {
+        self
+    }
+}
+
+impl Element for CodeLanguageBarElement {
+    type RequestLayoutState = ();
+    type PrepaintState = CodeLanguageBarPrepaintState;
+
+    /// 取元素标识。
+    fn id(&self) -> Option<ElementId> {
+        None
+    }
+
+    /// 取源码位置。
+    fn source_location(&self) -> Option<&'static core::panic::Location<'static>> {
+        None
+    }
+
+    /// 请求布局。
+    fn request_layout(
+        &mut self,
+        _id: Option<&GlobalElementId>,
+        _inspector_id: Option<&InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (LayoutId, Self::RequestLayoutState) {
+        let mut style = Style::default();
+        style.size.width = relative(1.).into();
+        style.size.height = px(ThemeDimensions::DEFAULT.code_language_input_height)
+            .max(window.line_height())
+            .into();
+        (window.request_layout(style, [], cx), ())
+    }
+
+    /// 预绘制。
+    fn prepaint(
+        &mut self,
+        _id: Option<&GlobalElementId>,
+        _inspector_id: Option<&InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        _request_layout: &mut Self::RequestLayoutState,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Self::PrepaintState {
+        let theme = rgpui::Theme::global(cx).clone();
+        let input = self.input.read(cx);
+        let content = input.code_language_text().to_string();
+        let is_placeholder = content.is_empty();
+        let rendered_text: SharedString = if is_placeholder {
+            self.placeholder.clone()
+        } else {
+            content.into()
+        };
+        let focused = input.code_language_focus_handle.is_focused(window);
+        let style = window.text_style();
+        let run_color = if is_placeholder {
+            theme.muted_foreground
+        } else {
+            theme.foreground
+        };
+        let base_run = TextRun {
+            len: rendered_text.len(),
+            font: style.font(),
+            font_size: None,
+            color: run_color,
+            background_color: None,
+            underline: None,
+            strikethrough: None,
+        };
+
+        let runs = if let Some(marked_range) = input
+            .code_language_marked_range
+            .as_ref()
+            .filter(|_| !is_placeholder)
+        {
+            vec![
+                TextRun {
+                    len: marked_range.start,
+                    ..base_run.clone()
+                },
+                TextRun {
+                    len: marked_range.end - marked_range.start,
+                    underline: Some(UnderlineStyle {
+                        color: Some(run_color),
+                        thickness: px(ThemeDimensions::DEFAULT.underline_thickness),
+                        wavy: false,
+                    }),
+                    ..base_run.clone()
+                },
+                TextRun {
+                    len: rendered_text.len() - marked_range.end,
+                    ..base_run
+                },
+            ]
+            .into_iter()
+            .filter(|run| run.len > 0)
+            .collect()
+        } else {
+            vec![base_run]
+        };
+
+        let font_size = style.font_size.to_pixels(window.rem_size());
+        let line = window
+            .text_system()
+            .shape_line(rendered_text, font_size, &runs, None);
+        let line_height = bounds.size.height;
+        let selection = if focused && !input.code_language_selected_range.is_empty() {
+            let start = line.x_for_index(input.code_language_selected_range.start);
+            let end = line.x_for_index(input.code_language_selected_range.end);
+            Some(fill(
+                Bounds::from_corners(
+                    point(bounds.left() + start, bounds.top()),
+                    point(bounds.left() + end, bounds.bottom()),
+                ),
+                theme.selection,
+            ))
+        } else {
+            None
+        };
+        let cursor = if focused && input.code_language_selected_range.is_empty() {
+            let cursor_x = line.x_for_index(input.code_language_cursor_offset());
+            let mut cursor_color = theme.caret;
+            cursor_color.a *= input.caret_opacity();
+            Some(fill(
+                Bounds::new(
+                    point(bounds.left() + cursor_x, bounds.top()),
+                    size(px(ThemeDimensions::DEFAULT.cursor_width), line_height),
+                ),
+                cursor_color,
+            ))
+        } else {
+            None
+        };
+        let hitbox = Some(window.insert_hitbox(bounds, HitboxBehavior::Normal));
+
+        CodeLanguageBarPrepaintState {
+            line: Some(line),
+            cursor,
+            selection,
+            hitbox,
+        }
+    }
+
+    /// 绘制。
+    fn paint(
+        &mut self,
+        _id: Option<&GlobalElementId>,
+        _inspector_id: Option<&InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        _request_layout: &mut Self::RequestLayoutState,
+        prepaint: &mut Self::PrepaintState,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        if let Some(hitbox) = prepaint.hitbox.as_ref()
+            && hitbox.is_hovered(window)
+        {
+            window.set_cursor_style(CursorStyle::IBeam, hitbox);
+        }
+
+        let focus_handle = self.input.read(cx).code_language_focus_handle.clone();
+        if focus_handle.is_focused(window) {
+            window.handle_input(
+                &focus_handle,
+                ElementInputHandler::new(bounds, self.input.clone()),
+                cx,
+            );
+        }
+
+        if let Some(selection) = prepaint.selection.take() {
+            window.paint_quad(selection);
+        }
+
+        let line = prepaint.line.take().expect("line should be shaped");
+        line.paint(
+            bounds.origin,
+            bounds.size.height,
+            TextAlign::Left,
+            None,
+            window,
+            cx,
+        )
+        .ok();
+
+        if focus_handle.is_focused(window)
+            && let Some(cursor) = prepaint.cursor.take()
+        {
+            window.paint_quad(cursor);
+        }
+
+        self.input.update(cx, |input, _cx| {
+            input.code_language_last_layout = Some(line);
+            input.code_language_last_bounds = Some(bounds);
+        });
+    }
+}
+
+impl TextBlockElement {
+    /// 新建块文本元素。
+    pub fn new(input: Entity<Block>, is_placeholder: bool) -> Self {
+        Self {
+            input,
+            is_placeholder,
+            placeholder_text: None,
+            placeholder_color: None,
+        }
+    }
+
+    /// 带占位符新建块文本元素。
+    pub fn with_placeholder(
+        input: Entity<Block>,
+        is_placeholder: bool,
+        placeholder_text: SharedString,
+        placeholder_color: Option<Hsla>,
+    ) -> Self {
+        Self {
+            input,
+            is_placeholder,
+            placeholder_text: Some(placeholder_text),
+            placeholder_color,
+        }
+    }
+}
+
+/// 单帧 `TextBlockElement` 的预备文本布局与绘制几何。
+pub struct PrepaintState {
+    lines: Vec<WrappedLine>,
+    source_line_numbers: Vec<ShapedLine>,
+    source_line_number_gutter_width: Pixels,
+    cursor: Option<PaintQuad>,
+    selection: Vec<PaintQuad>,
+    code_backgrounds: Vec<PaintQuad>,
+    line_height: Pixels,
+    hitbox: Hitbox,
+}
+
+impl IntoElement for TextBlockElement {
+    type Element = Self;
+
+    /// 转为元素。
+    fn into_element(self) -> Self::Element {
+        self
+    }
+}
+
+impl Element for TextBlockElement {
+    type RequestLayoutState = Rc<RefCell<Option<Vec<WrappedLine>>>>;
+    type PrepaintState = PrepaintState;
+
+    /// 取元素标识。
+    fn id(&self) -> Option<ElementId> {
+        None
+    }
+
+    /// 取源码位置。
+    fn source_location(&self) -> Option<&'static core::panic::Location<'static>> {
+        None
+    }
+
+    /// 请求布局。
+    fn request_layout(
+        &mut self,
+        _id: Option<&GlobalElementId>,
+        _inspector_id: Option<&InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (LayoutId, Self::RequestLayoutState) {
+        let theme = rgpui::Theme::global(cx).clone();
+        // 大文档建树阶段会延迟代码高亮；首次真正布局可见代码块时再请求，
+        // 派发到后台线程池计算，滚动帧本身不执行 tree-sitter。
+        if self.input.read(cx).kind().is_code_block() {
+            self.input
+                .update(cx, |block, cx| block.ensure_code_highlight(cx));
+        }
+        let input = self.input.read(cx);
+        let shared_text = input.shared_display_text();
+        let is_placeholder = self.is_placeholder;
+        let show_inline_code_backgrounds = !input.is_source_raw_mode();
+        let show_source_line_numbers = input.show_source_line_numbers();
+        let source_line_count = source_line_count(shared_text.as_ref());
+        let style = window.text_style();
+
+        let (rendered_text, text_color): (SharedString, Hsla) = if is_placeholder {
+            (
+                self.placeholder_text
+                    .clone()
+                    .unwrap_or_else(|| SharedString::new("")),
+                self.placeholder_color.unwrap_or(theme.muted_foreground),
+            )
+        } else {
+            (shared_text, style.color)
+        };
+
+        let run = TextRun {
+            len: rendered_text.len(),
+            font: style.font(),
+            font_size: None,
+            color: text_color,
+            background_color: None,
+            underline: None,
+            strikethrough: None,
+        };
+
+        let runs: Vec<TextRun> = if !is_placeholder {
+            if input.kind().is_code_block() {
+                build_code_text_runs(
+                    input,
+                    &rendered_text,
+                    &run,
+                    px(ThemeDimensions::DEFAULT.underline_thickness),
+                    &theme,
+                )
+            } else {
+                build_text_runs(
+                    input,
+                    &rendered_text,
+                    &run,
+                    px(ThemeDimensions::DEFAULT.underline_thickness),
+                    theme.link,
+                    theme.muted,
+                    show_inline_code_backgrounds,
+                )
+            }
+        } else {
+            vec![run]
+        };
+
+        let font_size = style.font_size.to_pixels(window.rem_size());
+        let line_height = window.line_height();
+        let source_line_number_gutter_width = if show_source_line_numbers {
+            source_line_number_gutter_width(source_line_count, font_size)
+        } else {
+            px(0.0)
+        };
+
+        let shared_lines = Rc::new(RefCell::new(None));
+        let shared_lines_clone = shared_lines.clone();
+
+        let mut layout_style = Style::default();
+        layout_style.size.width = relative(1.).into();
+        layout_style.min_size.width = px(0.0).into();
+        layout_style.max_size.width = relative(1.).into();
+
+        // 1.4 起 `request_measured_layout` 增加了 retained 文本测量复用参数，
+        // 两参数的原语义迁移到此方法。
+        let layout_id = window.request_measured_layout_simple(
+            layout_style,
+            move |known_dimensions, available_space, window, _cx| {
+                let wrap_width = known_dimensions.width.or(match available_space.width {
+                    AvailableSpace::Definite(x) => Some(x),
+                    AvailableSpace::MinContent => Some(px(1.0)),
+                    AvailableSpace::MaxContent => Some(window.viewport_size().width.max(px(1.0))),
+                });
+                let text_wrap_width =
+                    wrap_width.map(|width| (width - source_line_number_gutter_width).max(px(1.0)));
+
+                match window.text_system().shape_text(
+                    rendered_text.clone(),
+                    font_size,
+                    &runs,
+                    text_wrap_width,
+                    None,
+                ) {
+                    Ok(lines) => {
+                        let mut total_size: Size<Pixels> = Size::default();
+                        for line in &lines {
+                            let ls = line.size(line_height);
+                            total_size.height += ls.height;
+                            total_size.width = total_size.width.max(ls.width);
+                        }
+                        total_size.width += source_line_number_gutter_width;
+                        *shared_lines_clone.borrow_mut() = Some(lines.into_vec());
+                        total_size
+                    }
+                    Err(_) => Size::default(),
+                }
+            },
+        );
+
+        (layout_id, shared_lines)
+    }
+
+    /// 预绘制。
+    fn prepaint(
+        &mut self,
+        _id: Option<&GlobalElementId>,
+        _inspector_id: Option<&InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        request_layout: &mut Self::RequestLayoutState,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Self::PrepaintState {
+        let theme = rgpui::Theme::global(cx).clone();
+        let input = self.input.read(cx);
+        let editor_selection_range = input
+            .editor_selection_range
+            .as_ref()
+            .filter(|range| !range.is_empty())
+            .cloned();
+        let selected_range = editor_selection_range
+            .clone()
+            .unwrap_or_else(|| input.selected_range.clone());
+        let cursor = input.caret_offset();
+        let line_height = window.line_height();
+        let focused = input.focus_handle.is_focused(window);
+        let show_inline_code_backgrounds = !input.is_source_raw_mode();
+        let show_source_line_numbers = input.show_source_line_numbers();
+        let style = window.text_style();
+        let font_size = style.font_size.to_pixels(window.rem_size());
+
+        let lines = request_layout.borrow_mut().take().unwrap_or_default();
+        let hitbox = window.insert_hitbox(bounds, HitboxBehavior::Normal);
+        let source_line_number_gutter_width = if show_source_line_numbers {
+            source_line_number_gutter_width(lines.len().max(1), font_size)
+        } else {
+            px(0.0)
+        };
+        let text_bounds = source_text_bounds(bounds, source_line_number_gutter_width);
+        let source_line_numbers = if show_source_line_numbers {
+            let run_color = theme.muted_foreground;
+            (1..=lines.len().max(1))
+                .map(|line_number| {
+                    let label = line_number.to_string();
+                    window.text_system().shape_line(
+                        SharedString::from(label.clone()),
+                        font_size,
+                        &[TextRun {
+                            len: label.len(),
+                            font: style.font(),
+                            font_size: None,
+                            color: run_color,
+                            background_color: None,
+                            underline: None,
+                            strikethrough: None,
+                        }],
+                        None,
+                    )
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
+
+        let caret_opacity = input.caret_opacity();
+        let cursor_color = {
+            let mut c = theme.caret;
+            c.a *= caret_opacity;
+            c
+        };
+        let cursor_width = ThemeDimensions::DEFAULT.cursor_width;
+        let selection_color = theme.selection;
+        let text_align = input.text_align();
+
+        let (selection_quads, cursor_quad) =
+            if (focused || editor_selection_range.is_some()) && !lines.is_empty() {
+                if self.is_placeholder {
+                    // 占位符：光标落在占位文本之后。
+                    let layout = &lines[0];
+                    let origin_x = aligned_line_left(layout, text_bounds, text_align);
+                    let cursor_pos = layout
+                        .position_for_index(0, line_height)
+                        .unwrap_or_default();
+                    (
+                        vec![],
+                        Some(fill(
+                            Bounds::new(
+                                point(origin_x + cursor_pos.x, text_bounds.top() + cursor_pos.y),
+                                size(px(cursor_width), line_height),
+                            ),
+                            cursor_color,
+                        )),
+                    )
+                } else if selected_range.is_empty() {
+                    // 无选区：仅绘制光标。
+                    let text = input.rendered_text();
+                    (
+                        vec![],
+                        cursor_bounds_for_offset(
+                            &lines,
+                            text_bounds,
+                            line_height,
+                            text,
+                            cursor,
+                            text_align,
+                            px(cursor_width),
+                        )
+                        .map(|bounds| fill(bounds, cursor_color)),
+                    )
+                } else {
+                    let text = input.rendered_text();
+                    let quads = range_segment_bounds(
+                        &lines,
+                        text_bounds,
+                        line_height,
+                        text,
+                        selected_range,
+                        text_align,
+                    )
+                    .into_iter()
+                    .map(|bounds| fill(bounds, selection_color))
+                    .collect();
+                    (quads, None)
+                }
+            } else {
+                (vec![], None)
+            };
+
+        // 计算代码段背景四边形，带圆角与内边距。
+        let mut code_quads = Vec::new();
+        if show_inline_code_backgrounds && !self.is_placeholder {
+            let text = input.rendered_text();
+            let code_color = theme.muted;
+            let pad_x = px(ThemeDimensions::DEFAULT.code_bg_pad_x);
+            let pad_y = px(ThemeDimensions::DEFAULT.code_bg_pad_y);
+            let radius = px(ThemeDimensions::DEFAULT.code_bg_radius);
+            for span in input.inline_spans() {
+                if !span.style.code || span.range.is_empty() {
+                    continue;
+                }
+                for segment in range_segment_bounds(
+                    &lines,
+                    text_bounds,
+                    line_height,
+                    text,
+                    span.range.clone(),
+                    text_align,
+                ) {
+                    let quad_bounds = Bounds::from_corners(
+                        point(segment.left() - pad_x, segment.top() - pad_y),
+                        point(segment.right() + pad_x, segment.bottom() + pad_y),
+                    );
+                    code_quads.push({
+                        let mut q = fill(quad_bounds, code_color);
+                        q.corner_radii = Corners::all(radius);
+                        q
+                    });
+                }
+            }
+        }
+
+        PrepaintState {
+            lines,
+            source_line_numbers,
+            source_line_number_gutter_width,
+            cursor: cursor_quad,
+            selection: selection_quads,
+            code_backgrounds: code_quads,
+            line_height,
+            hitbox,
+        }
+    }
+
+    /// 绘制。
+    fn paint(
+        &mut self,
+        _id: Option<&GlobalElementId>,
+        _inspector_id: Option<&InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        _request_layout: &mut Self::RequestLayoutState,
+        prepaint: &mut Self::PrepaintState,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        let (focus_handle, hovering_link) = {
+            let input = self.input.read(cx);
+            let text_bounds = source_text_bounds(bounds, prepaint.source_line_number_gutter_width);
+            let hovering_link = !self.is_placeholder
+                && !input.is_source_raw_mode()
+                && prepaint.hitbox.is_hovered(window)
+                && link_at_position(
+                    input,
+                    &prepaint.lines,
+                    text_bounds,
+                    prepaint.line_height,
+                    window.mouse_position(),
+                )
+                .is_some();
+            (input.focus_handle.clone(), hovering_link)
+        };
+
+        if hovering_link {
+            // 手形光标仅在按住 Cmd/Ctrl 跟随修饰键时出现（与打开链接的手势一致）；普通悬停保持文本光标。编辑器根在跟随修饰键切换时重绘，故指针静止时也会重算。
+            if window.modifiers().secondary() {
+                window.set_cursor_style(CursorStyle::PointingHand, &prepaint.hitbox);
+            }
+        }
+
+        if focus_handle.is_focused(window) {
+            let text_bounds = source_text_bounds(bounds, prepaint.source_line_number_gutter_width);
+            window.handle_input(
+                &focus_handle,
+                ElementInputHandler::new(text_bounds, self.input.clone()),
+                cx,
+            );
+        }
+
+        // 在文本之下绘制代码背景。
+        for code_bg in prepaint.code_backgrounds.drain(..) {
+            window.paint_quad(code_bg);
+        }
+
+        for selection in prepaint.selection.drain(..) {
+            window.paint_quad(selection);
+        }
+
+        let line_height = prepaint.line_height;
+        let lines = std::mem::take(&mut prepaint.lines);
+        let text_align = self.input.read(cx).text_align();
+        let text_bounds = source_text_bounds(bounds, prepaint.source_line_number_gutter_width);
+        let line_number_tops = source_line_number_tops(&lines, line_height);
+        let line_number_gap = px(SOURCE_LINE_NUMBER_GAP);
+        let line_numbers = std::mem::take(&mut prepaint.source_line_numbers);
+        for (line_number, y_offset) in line_numbers.iter().zip(line_number_tops.iter()) {
+            let line_number_width = line_number.x_for_index(line_number.len());
+            line_number
+                .paint(
+                    point(
+                        text_bounds.left() - line_number_gap - line_number_width,
+                        bounds.origin.y + *y_offset,
+                    ),
+                    line_height,
+                    TextAlign::Left,
+                    None,
+                    window,
+                    cx,
+                )
+                .ok();
+        }
+
+        let mut y_offset = Pixels::default();
+        for line in &lines {
+            let origin_x = aligned_line_left(line, text_bounds, text_align);
+            line.paint(
+                point(origin_x, text_bounds.origin.y + y_offset),
+                line_height,
+                TextAlign::Left,
+                None,
+                window,
+                cx,
+            )
+            .ok();
+            y_offset += wrapped_line_height(line, line_height);
+        }
+
+        if focus_handle.is_focused(window)
+            && let Some(cursor) = prepaint.cursor.take()
+        {
+            window.paint_quad(cursor);
+        }
+
+        self.input.update(cx, |input, _cx| {
+            input.last_layout = Some(lines);
+            input.last_bounds = Some(text_bounds);
+            input.last_line_height = line_height;
+        });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        link_at_position, source_line_number_gutter_width, source_line_number_tops,
+        source_text_bounds, wrapped_line_height,
+    };
+    use crate::components::{Block, BlockKind, BlockRecord, CellPosition, InlineTextTree};
+    use rgpui::{
+        AppContext, Bounds, Hsla, Modifiers, MouseButton, MouseDownEvent, SharedString,
+        TestAppContext, TextAlign, TextRun, VisualTestContext, font, point, px, rgba, size,
+    };
+
+    /// 按给定宽度塑形文本行（测试辅助）。
+    fn shaped_lines(
+        text: &str,
+        width: rgpui::Pixels,
+        cx: &mut VisualTestContext,
+    ) -> Vec<rgpui::WrappedLine> {
+        cx.update(|window, _app| {
+            window
+                .text_system()
+                .shape_text(
+                    text.to_string().into(),
+                    px(16.0),
+                    &[TextRun {
+                        len: text.len(),
+                        font: font(".SystemUIFont"),
+                        font_size: None,
+                        color: Hsla::from(rgba(0xffffffff)),
+                        background_color: None,
+                        underline: None,
+                        strikethrough: None,
+                    }],
+                    Some(width),
+                    None,
+                )
+                .expect("text should shape")
+                .into_vec()
+        })
+    }
+
+    #[test]
+    fn source_line_number_gutter_grows_with_digit_count() {
+        let one_digit = source_line_number_gutter_width(9, px(16.0));
+        let two_digits = source_line_number_gutter_width(10, px(16.0));
+        let three_digits = source_line_number_gutter_width(100, px(16.0));
+
+        assert_eq!(one_digit, two_digits);
+        assert!(three_digits > two_digits);
+    }
+
+    #[test]
+    fn source_text_bounds_are_offset_by_gutter_width() {
+        let bounds = Bounds::new(point(px(10.0), px(20.0)), size(px(300.0), px(120.0)));
+        let text_bounds = source_text_bounds(bounds, px(48.0));
+
+        assert_eq!(text_bounds.left(), px(58.0));
+        assert_eq!(text_bounds.top(), px(20.0));
+        assert_eq!(text_bounds.size.width, px(252.0));
+        assert_eq!(text_bounds.size.height, px(120.0));
+    }
+
+    #[rgpui::test]
+    async fn source_line_number_tops_follow_soft_wrapped_hard_lines(cx: &mut TestAppContext) {
+        let cx = cx.add_empty_window();
+        let lines = shaped_lines(
+            "this line should wrap before the next hard line\nsecond",
+            px(92.0),
+            cx,
+        );
+        assert!(
+            !lines[0].wrap_boundaries().is_empty(),
+            "first hard line should soft-wrap"
+        );
+
+        let tops = source_line_number_tops(&lines, px(20.0));
+        assert_eq!(tops[0], px(0.0));
+        assert_eq!(tops[1], wrapped_line_height(&lines[0], px(20.0)));
+    }
+
+    #[rgpui::test]
+    async fn link_hit_matches_only_rendered_link_text(cx: &mut TestAppContext) {
+        let cx = cx.add_empty_window();
+        let block = cx.new(|cx| {
+            Block::with_record(
+                cx,
+                BlockRecord::new(
+                    BlockKind::Paragraph,
+                    InlineTextTree::from_markdown("[link](https://example.com)"),
+                ),
+            )
+        });
+
+        let rendered_text = block.read_with(cx, |block, _cx| block.rendered_text().to_string());
+        let lines = shaped_lines(&rendered_text, px(320.0), cx);
+        let (hit, miss_right) = block.read_with(cx, |block, _cx| {
+            let bounds = Bounds::new(point(px(0.0), px(0.0)), size(px(320.0), px(20.0)));
+            let span = block
+                .inline_spans()
+                .iter()
+                .find(|span| span.link.is_some())
+                .expect("link span should exist");
+            let layout = &lines[0];
+            let start = layout
+                .position_for_index(span.range.start, px(20.0))
+                .expect("start position");
+            let end = layout
+                .position_for_index(span.range.end, px(20.0))
+                .expect("end position");
+            let hit = point((start.x + end.x) / 2.0, px(10.0));
+            let miss_right = point(end.x + px(24.0), px(10.0));
+            (
+                link_at_position(block, &lines, bounds, px(20.0), hit)
+                    .map(|link| link.open_target.clone()),
+                link_at_position(block, &lines, bounds, px(20.0), miss_right)
+                    .map(|link| link.open_target.clone()),
+            )
+        });
+
+        assert_eq!(hit, Some("https://example.com".to_string()));
+        assert_eq!(miss_right, None);
+    }
+
+    #[rgpui::test]
+    async fn secondary_click_follows_link_while_plain_click_edits(cx: &mut TestAppContext) {
+        let cx = cx.add_empty_window();
+        let block = cx.new(|cx| {
+            Block::with_record(
+                cx,
+                BlockRecord::new(
+                    BlockKind::Paragraph,
+                    InlineTextTree::from_markdown("a [link](https://example.com) bbbb"),
+                ),
+            )
+        });
+
+        let rendered_text = block.read_with(cx, |block, _cx| block.rendered_text().to_string());
+        let lines = shaped_lines(&rendered_text, px(320.0), cx);
+        let bounds = Bounds::new(point(px(0.0), px(0.0)), size(px(320.0), px(20.0)));
+
+        let link_position = block.read_with(cx, |block, _cx| {
+            let span = block
+                .inline_spans()
+                .iter()
+                .find(|span| span.link.is_some())
+                .expect("link span should exist");
+            let layout = &lines[0];
+            let start = layout
+                .position_for_index(span.range.start, px(20.0))
+                .expect("start position");
+            let end = layout
+                .position_for_index(span.range.end, px(20.0))
+                .expect("end position");
+            point((start.x + end.x) / 2.0, px(10.0))
+        });
+
+        block.update(cx, |block, _cx| {
+            block.last_layout = Some(lines);
+            block.last_bounds = Some(bounds);
+            block.last_line_height = px(20.0);
+            block.selected_range = 0..0;
+        });
+
+        let mut event = MouseDownEvent {
+            button: MouseButton::Left,
+            position: link_position,
+            modifiers: Modifiers::default(),
+            click_count: 1,
+            first_mouse: false,
+        };
+
+        // A plain click on the link moves the caret into the text for editing.
+        cx.update(|window, app| {
+            block.update(app, |block, cx| block.on_mouse_down(&event, window, cx));
+        });
+        block.read_with(cx, |block, _cx| {
+            assert_ne!(block.selected_range, 0..0);
+        });
+
+        // Cmd/Ctrl+click follows the link instead: the caret is left untouched
+        // and no drag-selection begins.
+        block.update(cx, |block, _cx| block.selected_range = 0..0);
+        event.modifiers = Modifiers::secondary_key();
+        cx.update(|window, app| {
+            block.update(app, |block, cx| block.on_mouse_down(&event, window, cx));
+        });
+        block.read_with(cx, |block, _cx| {
+            assert_eq!(block.selected_range, 0..0);
+            assert!(!block.is_selecting);
+        });
+    }
+
+    #[rgpui::test]
+    async fn link_hit_respects_center_alignment(cx: &mut TestAppContext) {
+        let cx = cx.add_empty_window();
+        let block = cx.new(|cx| {
+            let mut block = Block::with_record(
+                cx,
+                BlockRecord::new(
+                    BlockKind::Paragraph,
+                    InlineTextTree::from_markdown("[link](https://example.com)"),
+                ),
+            );
+            block.set_table_cell_mode(
+                CellPosition { row: 0, column: 0 },
+                crate::components::TableColumnAlignment::Center,
+            );
+            block
+        });
+
+        let rendered_text = block.read_with(cx, |block, _cx| block.rendered_text().to_string());
+        let lines = shaped_lines(&rendered_text, px(240.0), cx);
+        let (miss_left, hit_center) = block.read_with(cx, |block, _cx| {
+            let bounds = Bounds::new(point(px(0.0), px(0.0)), size(px(240.0), px(20.0)));
+            let span = block
+                .inline_spans()
+                .iter()
+                .find(|span| span.link.is_some())
+                .expect("link span should exist");
+            let layout = &lines[0];
+            let origin_x = super::aligned_line_left(layout, bounds, block.text_align());
+            let start = layout
+                .position_for_index(span.range.start, px(20.0))
+                .expect("start position");
+            let end = layout
+                .position_for_index(span.range.end, px(20.0))
+                .expect("end position");
+            let miss_left = point(origin_x - px(12.0), px(10.0));
+            let hit_center = point(origin_x + (start.x + end.x) / 2.0, px(10.0));
+            (
+                link_at_position(block, &lines, bounds, px(20.0), miss_left)
+                    .map(|link| link.open_target.clone()),
+                link_at_position(block, &lines, bounds, px(20.0), hit_center)
+                    .map(|link| link.open_target.clone()),
+            )
+        });
+
+        assert_eq!(miss_left, None);
+        assert_eq!(hit_center, Some("https://example.com".to_string()));
+    }
+
+    #[rgpui::test]
+    async fn text_runs_apply_inline_html_color_and_background(cx: &mut TestAppContext) {
+        let cx = cx.add_empty_window();
+        let block = cx.new(|cx| {
+            Block::with_record(
+                cx,
+                BlockRecord::new(
+                    BlockKind::Paragraph,
+                    InlineTextTree::from_markdown(
+                        "before <span style='color:blue;background-color:#ff0'>marked</span>",
+                    ),
+                ),
+            )
+        });
+
+        block.read_with(cx, |block, _cx| {
+            let rendered_text: SharedString = block.rendered_text().to_string().into();
+            let base_run = TextRun {
+                len: rendered_text.len(),
+                font: font(".SystemUIFont"),
+                font_size: None,
+                color: Hsla::from(rgba(0xffffffff)),
+                background_color: None,
+                underline: None,
+                strikethrough: None,
+            };
+            let runs = super::build_text_runs(
+                block,
+                &rendered_text,
+                &base_run,
+                px(1.0),
+                Hsla::from(rgba(0x0066ccff)),
+                Hsla::from(rgba(0x111111ff)),
+                true,
+            );
+            let marked_run = runs.last().expect("styled text should create a final run");
+
+            assert_eq!(block.rendered_text(), "before marked");
+            assert_eq!(marked_run.len, "marked".len());
+            assert_eq!(marked_run.color, Hsla::from(rgba(0x0000ffff)));
+            assert_eq!(
+                marked_run.background_color,
+                Some(Hsla::from(rgba(0xffff00ff)))
+            );
+        });
+    }
+
+    #[rgpui::test]
+    async fn soft_wrapped_range_segments_stay_within_wrap_width(cx: &mut TestAppContext) {
+        let cx = cx.add_empty_window();
+        let text = "abcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyz";
+        let lines = shaped_lines(text, px(80.0), cx);
+        assert!(
+            !lines[0].wrap_boundaries().is_empty(),
+            "test text should soft-wrap"
+        );
+
+        let bounds = Bounds::new(point(px(0.0), px(0.0)), size(px(80.0), px(120.0)));
+        let segments = super::range_segment_bounds(
+            &lines,
+            bounds,
+            px(20.0),
+            text,
+            0..text.len(),
+            TextAlign::Left,
+        );
+
+        assert!(segments.len() > 1, "segments: {}", segments.len());
+        for segment in segments {
+            assert!(
+                segment.left() >= bounds.left(),
+                "segment extends past the left edge: {:?}",
+                (segment.left(), bounds.left())
+            );
+            assert!(
+                segment.right() <= bounds.right() + px(0.5),
+                "segment extends past the right edge: {:?}",
+                (segment.right(), bounds.right())
+            );
+        }
+    }
+
+    #[rgpui::test]
+    async fn wrapped_link_hit_matches_only_visible_segments(cx: &mut TestAppContext) {
+        let cx = cx.add_empty_window();
+        let label = "abcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyz";
+        let block = cx.new(|cx| {
+            Block::with_record(
+                cx,
+                BlockRecord::new(
+                    BlockKind::Paragraph,
+                    InlineTextTree::from_markdown(&format!("[{label}](https://example.com)")),
+                ),
+            )
+        });
+
+        let rendered_text = block.read_with(cx, |block, _cx| block.rendered_text().to_string());
+        let lines = shaped_lines(&rendered_text, px(80.0), cx);
+        assert!(
+            !lines[0].wrap_boundaries().is_empty(),
+            "link text should soft-wrap"
+        );
+
+        let (hit, miss_right) = block.read_with(cx, |block, _cx| {
+            let bounds = Bounds::new(point(px(0.0), px(0.0)), size(px(80.0), px(120.0)));
+            let span = block
+                .inline_spans()
+                .iter()
+                .find(|span| span.link.is_some())
+                .expect("link span should exist");
+            let segments = super::range_segment_bounds(
+                &lines,
+                bounds,
+                px(20.0),
+                &rendered_text,
+                span.range.clone(),
+                block.text_align(),
+            );
+            assert!(segments.len() > 1, "segments: {}", segments.len());
+            let second_segment = segments[1];
+            let hit = point(
+                (second_segment.left() + second_segment.right()) / 2.0,
+                (second_segment.top() + second_segment.bottom()) / 2.0,
+            );
+            let miss_right = point(second_segment.right() + px(24.0), hit.y);
+            (
+                link_at_position(block, &lines, bounds, px(20.0), hit)
+                    .map(|link| link.open_target.clone()),
+                link_at_position(block, &lines, bounds, px(20.0), miss_right)
+                    .map(|link| link.open_target.clone()),
+            )
+        });
+
+        assert_eq!(hit, Some("https://example.com".to_string()));
+        assert_eq!(miss_right, None);
+    }
+
+    #[rgpui::test]
+    async fn wrapped_hard_line_top_accumulates_soft_wrap_height(cx: &mut TestAppContext) {
+        let cx = cx.add_empty_window();
+        let text = "abcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyz\nnext";
+        let lines = shaped_lines(text, px(80.0), cx);
+        assert_eq!(lines.len(), 2);
+        assert!(
+            !lines[0].wrap_boundaries().is_empty(),
+            "first hard line should soft-wrap"
+        );
+
+        let first_height = lines[0].size(px(20.0)).height;
+        assert!(first_height > px(20.0));
+        assert_eq!(super::wrapped_line_top(&lines, px(20.0), 1), first_height);
+    }
+}

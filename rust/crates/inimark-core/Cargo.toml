@@ -1,0 +1,15 @@
+[package]
+name = "inimark-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Inimark 纯 Rust 知识层：库索引、双链、标签、图谱、搜索、书签与会话"
+
+[dependencies]
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+ignore = { workspace = true }
+
+[dev-dependencies]
+tempfile = "3"
