@@ -47,25 +47,34 @@ actions!(inspector_demo, [ToggleInspector]);
 
 /// 按启动偏好打开初始窗口。
 fn open_startup_window(cx: &mut App, startup_open: config::StartupOpenPreference) {
-    if startup_open == config::StartupOpenPreference::LastOpenedFile
+    let window = if startup_open == config::StartupOpenPreference::LastOpenedFile
         && let Some(path) = config::first_existing_recent_markdown_file()
     {
         match editor::read_markdown_file(&path) {
-            Ok(markdown) => {
-                open_editor_window(cx, markdown, Some(path));
-                return;
-            }
+            Ok(markdown) => open_editor_window(cx, markdown, Some(path)),
             Err(err) => {
                 // 读取失败仍打开空文档，但把原因显示到窗口；不关联原路径，
                 // 否则用户按保存会把空文档覆盖回原文件。
                 let window = open_editor_window(cx, String::new(), None);
                 app_menu::show_read_failure_prompt(Some(window.into()), &path, &err, cx);
-                return;
+                window
             }
         }
-    }
+    } else {
+        open_editor_window(cx, String::new(), None)
+    };
 
-    open_editor_window(cx, String::new(), None);
+    restore_last_vault_on_window(window, cx);
+}
+
+/// 启动时恢复上次库根与左侧工作区（不强制打开某篇笔记）。
+fn restore_last_vault_on_window(window: WindowHandle<editor::Editor>, cx: &mut App) {
+    let Ok(Some(root)) = config::read_last_vault() else {
+        return;
+    };
+    let _ = window.update(cx, |editor, window, cx| {
+        editor.open_vault_folder(root, window, cx);
+    });
 }
 
 /// 命令行解析结果。
@@ -259,6 +268,7 @@ fn main() {
             return;
         }
 
+        let mut first_window = None;
         for path in &input_paths {
             let absolute_path = if path.is_absolute() {
                 path.clone()
@@ -269,10 +279,10 @@ fn main() {
                 }
             };
 
-            match editor::read_markdown_file(&absolute_path) {
+            let window = match editor::read_markdown_file(&absolute_path) {
                 Ok(markdown) => {
                     let _ = config::record_recent_file(&absolute_path);
-                    open_editor_window(cx, markdown, Some(absolute_path));
+                    open_editor_window(cx, markdown, Some(absolute_path))
                 }
                 Err(err) => {
                     // 读取失败即不关联原路径：否则用户按保存会把空文档覆盖回原文件。
@@ -283,8 +293,15 @@ fn main() {
                         &err,
                         cx,
                     );
+                    window
                 }
+            };
+            if first_window.is_none() {
+                first_window = Some(window);
             }
+        }
+        if let Some(window) = first_window {
+            restore_last_vault_on_window(window, cx);
         }
         app_menu::install_menus(cx);
         cx.refresh_windows();

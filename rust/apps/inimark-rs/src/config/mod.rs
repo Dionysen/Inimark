@@ -70,6 +70,11 @@ impl InimarkConfigDirs {
         self.root.join(".history")
     }
 
+    /// 返回「上次打开的库根」记录文件路径。
+    pub(crate) fn last_vault_file(&self) -> PathBuf {
+        self.root.join(".last-vault")
+    }
+
     /// 返回应用配置文件路径。
     pub(crate) fn app_config_file(&self) -> PathBuf {
         self.root.join("config.toml")
@@ -154,6 +159,62 @@ pub(crate) fn remove_recent_file_with_dirs(
 /// 用指定目录集清空最近文件历史。
 pub(crate) fn clear_recent_files_with_dirs(dirs: &InimarkConfigDirs) -> anyhow::Result<()> {
     write_recent_files_with_dirs(&[], dirs)
+}
+
+/// 读取上次打开的库根目录（不存在或不是目录时返回 `None`）。
+pub(crate) fn read_last_vault() -> anyhow::Result<Option<PathBuf>> {
+    read_last_vault_with_dirs(&InimarkConfigDirs::from_system()?)
+}
+
+/// 记住上次打开的库根目录。
+pub(crate) fn record_last_vault(path: &Path) -> anyhow::Result<()> {
+    record_last_vault_with_dirs(path, &InimarkConfigDirs::from_system()?)
+}
+
+/// 用指定目录集读取上次库根。
+pub(crate) fn read_last_vault_with_dirs(
+    dirs: &InimarkConfigDirs,
+) -> anyhow::Result<Option<PathBuf>> {
+    let file = dirs.last_vault_file();
+    if !file.exists() {
+        return Ok(None);
+    }
+    let text = std::fs::read_to_string(&file)
+        .with_context(|| format!("failed to read '{}'", file.display()))?;
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return Ok(None);
+    }
+    let path = PathBuf::from(trimmed);
+    if path.is_dir() {
+        Ok(Some(path))
+    } else {
+        Ok(None)
+    }
+}
+
+/// 用指定目录集写入上次库根。
+pub(crate) fn record_last_vault_with_dirs(
+    path: &Path,
+    dirs: &InimarkConfigDirs,
+) -> anyhow::Result<()> {
+    if path.as_os_str().is_empty() {
+        bail!("last vault path cannot be empty");
+    }
+    let absolute = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    if !absolute.is_dir() {
+        bail!("last vault path is not a directory: {}", absolute.display());
+    }
+    std::fs::create_dir_all(&dirs.root)
+        .with_context(|| format!("failed to create '{}'", dirs.root.display()))?;
+    let file = dirs.last_vault_file();
+    let content = format!(
+        "{}
+",
+        absolute.to_string_lossy()
+    );
+    crate::atomic_file::write_text(&file, &content)
+        .with_context(|| format!("failed to write '{}'", file.display()))
 }
 
 /// 将最近文件列表写回历史文件。
@@ -423,11 +484,36 @@ pub(crate) fn object_without_empty_values(mut object: Map<String, Value>) -> Map
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn last_vault_roundtrips_directory_path() {
+        let root = std::env::temp_dir().join(format!(
+            "inimark-last-vault-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&root).unwrap();
+        let vault = root.join("notes");
+        std::fs::create_dir_all(&vault).unwrap();
+        let dirs = InimarkConfigDirs::from_root(&root.join("cfg"));
+        assert!(read_last_vault_with_dirs(&dirs).unwrap().is_none());
+        record_last_vault_with_dirs(&vault, &dirs).unwrap();
+        let loaded = read_last_vault_with_dirs(&dirs).unwrap().expect("saved");
+        assert_eq!(
+            loaded.canonicalize().unwrap(),
+            vault.canonicalize().unwrap()
+        );
+        let _ = std::fs::remove_dir_all(root);
+    }
+
     use super::{
         InimarkConfigDirs, RECENT_LIMIT, clear_recent_files_with_dirs, drop_empty_json_values,
-        normalize_recent_files, parse_jsonc, read_recent_files_with_dirs,
-        record_recent_file_with_dirs, remove_jsonc_comments, remove_recent_file_with_dirs,
-        sanitize_config_stem, take_recent_path_key_calls,
+        normalize_recent_files, parse_jsonc, read_last_vault_with_dirs,
+        read_recent_files_with_dirs, record_last_vault_with_dirs, record_recent_file_with_dirs,
+        remove_jsonc_comments, remove_recent_file_with_dirs, sanitize_config_stem,
+        take_recent_path_key_calls,
     };
     use serde_json::json;
     use std::path::{Path, PathBuf};

@@ -1835,6 +1835,7 @@ impl PreferencesWindow {
             ShortcutCommand::SaveDocumentAs => i18n.t("keys_save_document_as", &[]),
             ShortcutCommand::NewWindow => i18n.t("keys_new_window", &[]),
             ShortcutCommand::OpenFile => i18n.t("keys_open_file", &[]),
+            ShortcutCommand::OpenFolder => i18n.t("keys_open_folder", &[]),
             ShortcutCommand::QuitApplication => i18n.t("keys_quit_application", &[]),
             ShortcutCommand::CloseWindow => i18n.t("keys_close_window", &[]),
             ShortcutCommand::DismissTransientUi => i18n.t("keys_dismiss_transient_ui", &[]),

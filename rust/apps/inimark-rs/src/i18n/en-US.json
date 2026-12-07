@@ -359,5 +359,10 @@
   "knowledge_links_backlinks": "Backlinks",
   "knowledge_links_unresolved": "Unresolved",
   "knowledge_links_empty": "None",
-  "knowledge_tag_sort": "Reorder"
+  "knowledge_tag_sort": "Reorder",
+  "menu_file_open_folder": "Open Folder",
+  "dialog_open_folder_prompt": "Open Folder as Vault",
+  "message_open_vault_failed": "Failed to open vault",
+  "message_open_vault_not_directory": "The selected path is not a folder:\n{path}",
+  "keys_open_folder": "Open Folder"
 }

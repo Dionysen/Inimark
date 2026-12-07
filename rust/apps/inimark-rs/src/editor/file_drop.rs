@@ -43,6 +43,11 @@ impl Editor {
             .collect()
     }
 
+    /// 拖入路径里若没有 Markdown / 图片，取第一个实际存在的目录作为库根。
+    pub(super) fn first_dropped_vault_folder(paths: &[PathBuf]) -> Option<PathBuf> {
+        paths.iter().find(|path| path.is_dir()).cloned()
+    }
+
     /// 处理外部路径拖放：Markdown 按窗口占用情况决定落点，图片插入光标处，其余提示。
     ///
     /// 空窗口就地载入；已有内容则另开窗口，避免静默替换用户正在看的文档。
@@ -64,6 +69,11 @@ impl Editor {
         let images = Self::dropped_image_paths(paths.paths());
         if !images.is_empty() {
             self.insert_dropped_images(&images, window, cx);
+            return;
+        }
+
+        if let Some(folder) = Self::first_dropped_vault_folder(paths.paths()) {
+            self.open_vault_folder(folder, window, cx);
             return;
         }
 
@@ -724,6 +734,22 @@ mod tests {
 
         assert_eq!(Editor::first_dropped_markdown_path(&paths), None);
         assert_eq!(Editor::first_dropped_markdown_path(&[]), None);
+    }
+
+    #[test]
+    fn first_dropped_vault_folder_picks_directory_when_no_markdown() {
+        let root =
+            std::env::temp_dir().join(format!("inimark-file-drop-vault-{}", uuid::Uuid::new_v4()));
+        let nested = root.join("notes");
+        std::fs::create_dir_all(&nested).expect("temp dir");
+        let txt = root.join("readme.txt");
+        std::fs::write(&txt, "x").expect("temp file");
+
+        let picked = Editor::first_dropped_vault_folder(&[txt.clone(), nested.clone()]);
+        assert_eq!(picked, Some(nested));
+        assert_eq!(Editor::first_dropped_vault_folder(&[txt]), None);
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

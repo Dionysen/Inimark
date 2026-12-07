@@ -220,6 +220,8 @@ pub(super) struct WorkspaceState {
     pub(super) is_open: bool,
     pub(super) outline_panel_open: bool,
     pub(super) root: Option<PathBuf>,
+    /// 用户显式「打开文件夹为库」钉住的根；为真时不被当前文件父目录冲掉。
+    pub(super) vault_root_pinned: bool,
     file_tree: Option<WorkspaceTreeNode>,
     file_error: Option<String>,
     /// 文件树是否因条目过多被截断（仅显示前 `WORKSPACE_SCAN_MAX_ENTRIES` 项）。
@@ -629,8 +631,13 @@ impl Editor {
         self.sync_knowledge_index(cx);
     }
 
-    /// 获取当前文件所在目录作为工作区根目录。
+    /// 获取工作区根目录。
+    ///
+    /// 显式打开过库时优先返回钉住的根；否则沿用「当前文件父目录」启发式。
     fn workspace_root_for_current_file(&self) -> Option<PathBuf> {
+        if self.workspace.vault_root_pinned {
+            return self.workspace.root.clone();
+        }
         let file_path = self.file_path.as_ref()?;
         if self.workspace.is_open
             && let Some(root) = self.workspace.root.as_ref()
@@ -639,6 +646,67 @@ impl Editor {
             return Some(root.clone());
         }
         file_path.parent().map(Path::to_path_buf)
+    }
+
+    /// 把目录打开为库：钉住根、打开左侧工作区、刷新索引；不改动正文。
+    pub(crate) fn open_vault_folder(
+        &mut self,
+        path: PathBuf,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let root = std::fs::canonicalize(&path).unwrap_or(path);
+        match std::fs::metadata(&root) {
+            Ok(meta) if meta.is_dir() => {}
+            Ok(_) => {
+                let i18n = cx.global::<crate::i18n::I18nManager>().snapshot();
+                let path_text = root.display().to_string();
+                self.show_open_vault_failed_prompt(
+                    i18n.t("message_open_vault_not_directory", &[("path", &path_text)]),
+                    window,
+                    cx,
+                );
+                return;
+            }
+            Err(err) => {
+                self.show_open_vault_failed_prompt(err.to_string(), window, cx);
+                return;
+            }
+        }
+
+        self.dismiss_contextual_overlays(cx);
+        self.workspace.vault_root_pinned = true;
+        self.workspace.root = Some(root.clone());
+        self.workspace.file_tree = None;
+        self.workspace.file_error = None;
+        self.workspace.file_tree_truncated = false;
+        let outline_open = self.workspace.outline_panel_open;
+        self.set_side_panels(true, outline_open);
+        self.sync_workspace_models(cx);
+        if let Some(detail) = self.knowledge.error.clone() {
+            self.show_open_vault_failed_prompt(detail, window, cx);
+        }
+        let _ = crate::config::record_last_vault(&root);
+        window.activate_window();
+        cx.notify();
+    }
+
+    /// 打开库失败提示。
+    fn show_open_vault_failed_prompt(
+        &mut self,
+        detail: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let i18n = cx.global::<crate::i18n::I18nManager>().snapshot();
+        let ok = i18n.t("dialog_ok", &[]);
+        let title = i18n.t("message_open_vault_failed", &[]);
+        let buttons = [ok.as_str()];
+        let prompt = window.prompt(PromptLevel::Warning, &title, Some(&detail), &buttons, cx);
+        cx.spawn(async move |_, _| {
+            let _ = prompt.await;
+        })
+        .detach();
     }
 
     /// 同步工作区文件树（根目录不变时只跟随当前文档更新选中项）。
@@ -2439,6 +2507,52 @@ mod tests {
             let _ = fs::remove_dir_all(outside_root);
         });
         let _ = fs::remove_dir_all(&root);
+        cx.quit();
+    }
+
+    #[test]
+    fn pinned_vault_root_survives_opening_outside_file() {
+        let mut cx = TestAppContext::single();
+        cx.update(|cx| {
+            I18nManager::init_with_language_id(cx, "en-US");
+            rgpui::theme::init(cx);
+            crate::components::init(cx);
+        });
+
+        let root =
+            std::env::temp_dir().join(format!("inimark-pinned-vault-{}", uuid::Uuid::new_v4()));
+        let outside_root = root.with_file_name(format!(
+            "inimark-pinned-vault-outside-{}",
+            uuid::Uuid::new_v4()
+        ));
+        fs::create_dir_all(&root).expect("vault root");
+        fs::create_dir_all(&outside_root).expect("outside root");
+        let inside = root.join("inside.md");
+        let outside = outside_root.join("outside.md");
+        fs::write(&inside, "in").expect("write inside");
+        fs::write(&outside, "out").expect("write outside");
+
+        let editor = cx.new(|cx| Editor::from_markdown(cx, "x".to_string(), Some(inside.clone())));
+        editor.update(&mut cx, |editor, cx| {
+            // 无 Window：直接钉住根并同步，验证启发式不会冲掉显式库根。
+            editor.workspace.vault_root_pinned = true;
+            editor.workspace.root = Some(root.clone());
+            editor.workspace.is_open = true;
+            editor.sync_workspace_after_document_path_change(cx);
+            assert_eq!(editor.workspace.root.as_deref(), Some(root.as_path()));
+
+            editor.file_path = Some(outside.clone());
+            editor.sync_workspace_after_document_path_change(cx);
+            assert_eq!(
+                editor.workspace.root.as_deref(),
+                Some(root.as_path()),
+                "钉住的库根不应被库外文件父目录冲掉"
+            );
+            assert!(editor.workspace.vault_root_pinned);
+        });
+
+        let _ = fs::remove_dir_all(&root);
+        let _ = fs::remove_dir_all(&outside_root);
         cx.quit();
     }
 

@@ -31,9 +31,9 @@ cargo check -p inimark --no-default-features
 
 | 状态 | 条数 | 含义 |
 | --- | --- | --- |
-| done | 17 | rumark 迁入 + core 索引 + 侧栏骨架已覆盖 |
+| done | 18 | rumark 迁入 + core 索引 + 侧栏骨架 + 打开文件夹为库 |
 | partial | 24 | 有数据层或缺接线 / UI |
-| todo | 57 | 尚未开始 |
+| todo | 56 | 尚未开始 |
 | non-goal | 10 | 与 Web 边界一致，不迁（含表内 + §15） |
 | **合计追踪** | **108** | 表内 `MIG-*` 行 |
 
@@ -102,7 +102,7 @@ cargo check -p inimark --no-default-features
 
 | ID | 标题 | 状态 | 优先级 | 依赖 | 验收 | 验证 | Web / 备注 |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| MIG-V-01 | 「打开文件夹为库」入口 | todo | P0 | — | 菜单/`Ctrl+Shift+O`/拖入目录；记住上次库 | 手工开 `docs/zh` | `libraries/` |
+| MIG-V-01 | 「打开文件夹为库」入口 | done | P0 | — | 菜单/`Ctrl+Shift+O`/拖入目录；记住上次库 | 单元：`last-vault`/钉根/拖目录；手工开 `docs/zh` | 配置目录 `.last-vault`；`vault_root_pinned` |
 | MIG-V-02 | 多库列表切换与移除 | todo | P0 | MIG-V-01 | 库列表持久化；切换后会话隔离 | 手工两库 | Libraries 设置 |
 | MIG-V-03 | 文件树过滤与排序 | partial | P0 | — | 只列 md/txt；跳过 `.` 与忽略目录；名称排序 | core vault 测试 + UI | |
 | MIG-V-04 | 新建笔记 / 文件夹 | todo | P0 | MIG-V-01 | 树内新建后出现并可打开 | 手工 | |
@@ -266,12 +266,11 @@ cargo check -p inimark --no-default-features
 
 按「可测可交付、解锁面最大」排序：
 
-1. **MIG-V-01** 打开文件夹为库  
-2. **MIG-V-04 / V-05 / V-06** 树新建·重命名·删除（重命名接改链 **MIG-V-10**）  
-3. **MIG-F-02 / F-03** 自动保存 + 外部修改横幅  
-4. **MIG-K-04 / K-06** `[[` 补全 + 正文点击跳转  
-5. **MIG-R-02** 图谱画布最小可用（先局部视图 + 点击打开）  
-6. **MIG-U-02** 双侧栏（为图谱/AI 留位）  
+1. **MIG-V-04 / V-05 / V-06** 树新建·重命名·删除（重命名接改链 **MIG-V-10**）  
+2. **MIG-F-02 / F-03** 自动保存 + 外部修改横幅  
+3. **MIG-K-04 / K-06** `[[` 补全 + 正文点击跳转  
+4. **MIG-R-02** 图谱画布最小可用（先局部视图 + 点击打开）  
+5. **MIG-U-02** 双侧栏（为图谱/AI 留位）  
 
 每条建议的 PR 标题风格：`feat: …` / `fix: …`（与仓库现有 log 一致）。
 

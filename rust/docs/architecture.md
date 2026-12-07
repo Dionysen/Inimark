@@ -122,9 +122,15 @@ crates/inimark-ssg        静态站生成与本地预览
 `KnowledgeState::rename_document`；图谱面板尚未画布化（目前只有 `knowledge_graph()`
 取数入口）；双链自动补全与悬停预览未做。
 
+#### 阶段 1 进展：打开文件夹为库（MIG-V-01）
+
+- 菜单「打开文件夹」+ `Ctrl+Shift+O` + 拖入纯目录 → `Editor::open_vault_folder`；
+- `vault_root_pinned` 钉住库根，不被「当前文件父目录」启发式冲掉；开库只开左侧工作区，正文不动；
+- 上次库根落配置目录 `.last-vault`；启动（含命令行开文件）对首窗恢复库根+侧栏。
+
 ### 阶段 1：窗口外壳与库面板（P0）
 
-1. 在 `editor/workspace.rs` 基础上扩展为库面板：用 `inimark-core::Vault` 扫描，用 `VaultSession` 读写会话。
+1. 在 `editor/workspace.rs` 基础上扩展为库面板：用 `inimark-core::Vault` 扫描，用 `VaultSession` 读写会话。（打开库入口已完成）
 2. 双侧栏标签容器（左右可配）、状态栏、标题栏菜单。
 3. 文件树操作：新建 / 重命名 / 删除 / 拖拽，接 `LinkIndex::rename_file` 与 `TagIndex::rename_file`。
 

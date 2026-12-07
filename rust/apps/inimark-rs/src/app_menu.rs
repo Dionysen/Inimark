@@ -11,8 +11,8 @@ use crate::app_identity::INIMARK_APP_ID;
 use crate::components::{
     AddLanguageConfig, AddThemeConfig, CheckForUpdates, ClearRecentFiles, CloseWindow, CopyHtml,
     CopyMarkdown, ExportDocx, ExportHtml, ExportPdf, InstallCliTool, NewWindow, NoRecentFiles,
-    OpenFile, OpenPreferences, OpenRecentFile, QuitApplication, SaveDocument, SaveDocumentAs,
-    SelectLanguage, SelectTheme, ShowAbout, ToggleWorkspace, UninstallCliTool,
+    OpenFile, OpenFolder, OpenPreferences, OpenRecentFile, QuitApplication, SaveDocument,
+    SaveDocumentAs, SelectLanguage, SelectTheme, ShowAbout, ToggleWorkspace, UninstallCliTool,
 };
 use crate::config::{
     ConfigRecoveryReason, PendingConfigRecovery, apply_configured_language, apply_configured_theme,
@@ -753,6 +753,8 @@ pub(crate) fn dispatch_menu_action(action: &dyn Action, cx: &mut App) {
         open_editor_window(cx, String::new(), None);
     } else if action.as_any().is::<OpenFile>() {
         prompt_and_open_files(cx);
+    } else if action.as_any().is::<OpenFolder>() {
+        prompt_and_open_folder(cx);
     } else if action.as_any().is::<OpenPreferences>() {
         open_preferences_window(cx);
     } else if let Some(action) = action.as_any().downcast_ref::<OpenRecentFile>() {
@@ -942,6 +944,7 @@ fn build_menus(
                     MenuItem::action(i18n_manager.t("menu_file_new_window", &[]), NewWindow),
                     MenuItem::action(i18n_manager.t("menu_file_close_window", &[]), CloseWindow),
                     MenuItem::action(i18n_manager.t("menu_file_open", &[]), OpenFile),
+                    MenuItem::action(i18n_manager.t("menu_file_open_folder", &[]), OpenFolder),
                     MenuItem::submenu(Menu {
                         disabled: false,
                         name: i18n_manager.t("menu_file_recent", &[]).into(),
@@ -983,6 +986,7 @@ fn build_menus(
                 MenuItem::action(i18n_manager.t("menu_file_new_window", &[]), NewWindow),
                 MenuItem::action(i18n_manager.t("menu_file_close_window", &[]), CloseWindow),
                 MenuItem::action(i18n_manager.t("menu_file_open", &[]), OpenFile),
+                MenuItem::action(i18n_manager.t("menu_file_open_folder", &[]), OpenFolder),
                 MenuItem::submenu(Menu {
                     disabled: false,
                     name: i18n_manager.t("menu_file_recent", &[]).into(),
@@ -1092,6 +1096,44 @@ pub(crate) fn install_menus(cx: &mut App) {
 fn prompt_and_open_files(cx: &mut App) {
     let error_window = cx.active_window();
     prompt_and_open_files_with_error_window(cx, error_window);
+}
+
+/// 弹出目录选择框并把所选目录打开为库。
+fn prompt_and_open_folder(cx: &mut App) {
+    let prompt_title = cx
+        .global::<I18nManager>()
+        .t("dialog_open_folder_prompt", &[]);
+    let prompt = cx.prompt_for_paths(PathPromptOptions {
+        files: false,
+        directories: true,
+        multiple: false,
+        prompt: Some(prompt_title.into()),
+    });
+
+    cx.spawn(async move |cx| match prompt.await {
+        Ok(Ok(Some(paths))) => {
+            let Some(path) = paths.into_iter().next() else {
+                return;
+            };
+            cx.update(move |cx| {
+                with_active_editor(cx, move |editor, window, cx| {
+                    editor.open_vault_folder(path, window, cx);
+                });
+            });
+        }
+        Ok(Err(err)) => {
+            let detail = err.to_string();
+            cx.update(move |cx| {
+                let title = cx
+                    .global::<I18nManager>()
+                    .snapshot()
+                    .t("message_open_vault_failed", &[]);
+                show_window_prompt(cx.active_window(), &title, &detail, cx);
+            });
+        }
+        Ok(Ok(None)) | Err(_) => {}
+    })
+    .detach();
 }
 
 /// 弹出文件选择框并把错误提示定位到指定窗口。
@@ -1258,6 +1300,9 @@ pub(crate) fn init(cx: &mut App) {
     });
     cx.on_action(|_: &OpenFile, cx| {
         dispatch_menu_action(&OpenFile, cx);
+    });
+    cx.on_action(|_: &OpenFolder, cx| {
+        dispatch_menu_action(&OpenFolder, cx);
     });
     cx.on_action(|_: &OpenPreferences, cx| {
         dispatch_menu_action(&OpenPreferences, cx);
@@ -1487,12 +1532,12 @@ mod tests {
         // 最近文件子菜单位置因平台而异。
         #[cfg(target_os = "macos")]
         assert_eq!(
-            submenu(&menus[1].items[3]).name.to_string(),
+            submenu(&menus[1].items[4]).name.to_string(),
             "Open Recent File"
         );
         #[cfg(not(target_os = "macos"))]
         assert_eq!(
-            submenu(&menus[0].items[3]).name.to_string(),
+            submenu(&menus[0].items[4]).name.to_string(),
             "Open Recent File"
         );
 
@@ -1502,11 +1547,16 @@ mod tests {
         #[cfg(not(target_os = "macos"))]
         assert_eq!(action_name(&menus[0].items[1]), "Close Window");
 
+        #[cfg(target_os = "macos")]
+        assert_eq!(action_name(&menus[1].items[3]), "Open Folder");
+        #[cfg(not(target_os = "macos"))]
+        assert_eq!(action_name(&menus[0].items[3]), "Open Folder");
+
         // 偏好设置位置因平台而异。
         #[cfg(target_os = "macos")]
         assert_eq!(action_name(&menus[0].items[0]), "Preferences");
         #[cfg(not(target_os = "macos"))]
-        assert_eq!(action_name(&menus[0].items[4]), "Preferences");
+        assert_eq!(action_name(&menus[0].items[5]), "Preferences");
 
         assert_eq!(
             action_name(&menus[LANGUAGE_MENU_INDEX].items[0]),
@@ -1530,12 +1580,12 @@ mod tests {
 
         #[cfg(target_os = "macos")]
         assert_eq!(
-            submenu(&menus[1].items[3]).name.to_string(),
+            submenu(&menus[1].items[4]).name.to_string(),
             i18n_manager.t("menu_file_recent", &[])
         );
         #[cfg(not(target_os = "macos"))]
         assert_eq!(
-            submenu(&menus[0].items[3]).name.to_string(),
+            submenu(&menus[0].items[4]).name.to_string(),
             i18n_manager.t("menu_file_recent", &[])
         );
 
@@ -1594,9 +1644,9 @@ mod tests {
 
         // macOS 下文件菜单序号为 1，其中打开最近文件为第 3 项；其他平台文件菜单序号为 0，同样第 3 项。
         #[cfg(target_os = "macos")]
-        let recent_menu = submenu(&menus[1].items[3]);
+        let recent_menu = submenu(&menus[1].items[4]);
         #[cfg(not(target_os = "macos"))]
-        let recent_menu = submenu(&menus[0].items[3]);
+        let recent_menu = submenu(&menus[0].items[4]);
 
         assert_eq!(recent_menu.name.to_string(), "Open Recent File");
         assert_eq!(recent_menu.items.len(), 1);
@@ -1624,9 +1674,9 @@ mod tests {
         );
 
         #[cfg(target_os = "macos")]
-        let recent_menu = submenu(&menus[1].items[3]);
+        let recent_menu = submenu(&menus[1].items[4]);
         #[cfg(not(target_os = "macos"))]
-        let recent_menu = submenu(&menus[0].items[3]);
+        let recent_menu = submenu(&menus[0].items[4]);
 
         assert_eq!(recent_menu.items.len(), 4);
         assert_eq!(action_name(&recent_menu.items[0]), r"C:\docs\one.md");
@@ -1665,9 +1715,9 @@ mod tests {
         );
 
         #[cfg(target_os = "macos")]
-        let recent_menu = submenu(&menus[1].items[3]);
+        let recent_menu = submenu(&menus[1].items[4]);
         #[cfg(not(target_os = "macos"))]
-        let recent_menu = submenu(&menus[0].items[3]);
+        let recent_menu = submenu(&menus[0].items[4]);
 
         let label = action_name(&recent_menu.items[0]);
         assert!(label.chars().count() <= super::RECENT_MENU_LABEL_MAX_CHARS);
