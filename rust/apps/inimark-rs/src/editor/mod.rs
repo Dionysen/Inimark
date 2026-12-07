@@ -26,9 +26,11 @@ use crate::components::{
     FootnoteRegistry, FootnoteResolvedOccurrence, ImageReferenceDefinitions, InlineTextTree,
     LinkReferenceDefinitions,
 };
+mod active_file_sync;
 mod close;
 mod context_menu;
 mod derive;
+mod disk_revision;
 mod document;
 mod editor_context;
 mod events;
@@ -126,6 +128,8 @@ pub struct Editor {
     pending_window_title_refresh: bool,
     document_dirty: bool,
     file_path: Option<PathBuf>,
+    /// 当前打开文件的外部变更检测（watch + 获焦复核）。
+    active_file_sync: active_file_sync::ActiveFileSync,
     scroll_handle: ScrollHandle,
     last_scroll_viewport_size: Option<Size<Pixels>>,
     /// 上一帧文档树修订号，用于只在结构变化后刷新高度缓存。
@@ -417,6 +421,7 @@ impl Editor {
             pending_window_title_refresh: false,
             document_dirty: false,
             file_path,
+            active_file_sync: active_file_sync::ActiveFileSync::default(),
             scroll_handle: ScrollHandle::new(),
             last_scroll_viewport_size: None,
             prev_render_tree_revision: None,

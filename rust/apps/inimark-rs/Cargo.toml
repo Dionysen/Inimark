@@ -27,6 +27,7 @@ directories = "6"
 ignore = "0.4"
 inimark-core = { path = "../../crates/inimark-core" }
 trash = "5"
+notify = "8"
 ratex-layout = "0.1.9"
 ratex-parser = "0.1.9"
 ratex-svg = { version = "0.1.9", features = ["embed-fonts", "standalone"] }

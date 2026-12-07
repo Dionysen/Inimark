@@ -9,7 +9,7 @@ use std::time::SystemTime;
 use anyhow::Context as _;
 use rgpui::components::Select;
 use rgpui::components::{HotkeyListInput, HotkeyListInputState, HotkeyValue};
-use rgpui::input_ui::{InputEvent, InputState, TextArea};
+use rgpui::input_ui::{Input, InputEvent, InputState, TextArea};
 use rgpui::prelude::FluentBuilder;
 use rgpui::title_bar::TitleBar;
 use rgpui::*;
@@ -173,6 +173,67 @@ impl LinkUpdateMode {
     }
 }
 
+pub(crate) const AUTO_SAVE_DELAY_MS_DEFAULT: u64 = 900;
+pub(crate) const AUTO_SAVE_DELAY_MS_MIN: u64 = 500;
+pub(crate) const AUTO_SAVE_DELAY_MS_MAX: u64 = 24 * 60 * 60 * 1000;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum AutoSaveDelayUnit {
+    Seconds,
+    Minutes,
+    Hours,
+}
+
+impl AutoSaveDelayUnit {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Seconds => "s",
+            Self::Minutes => "min",
+            Self::Hours => "h",
+        }
+    }
+
+    fn factor_ms(self) -> u64 {
+        match self {
+            Self::Seconds => 1_000,
+            Self::Minutes => 60_000,
+            Self::Hours => 3_600_000,
+        }
+    }
+}
+
+/// 把任意毫秒夹到合法自动保存延迟范围。
+pub(crate) fn normalize_auto_save_delay_ms(ms: u64) -> u64 {
+    ms.clamp(AUTO_SAVE_DELAY_MS_MIN, AUTO_SAVE_DELAY_MS_MAX)
+}
+
+/// 毫秒 → 偏好 UI 的数值 + 单位（优先更大单位的整数表示）。
+pub(crate) fn auto_save_delay_to_parts(ms: u64) -> (u64, AutoSaveDelayUnit) {
+    let ms = normalize_auto_save_delay_ms(ms);
+    if ms % AutoSaveDelayUnit::Hours.factor_ms() == 0 {
+        (ms / AutoSaveDelayUnit::Hours.factor_ms(), AutoSaveDelayUnit::Hours)
+    } else if ms % AutoSaveDelayUnit::Minutes.factor_ms() == 0 {
+        (
+            ms / AutoSaveDelayUnit::Minutes.factor_ms(),
+            AutoSaveDelayUnit::Minutes,
+        )
+    } else {
+        let secs = (ms + 999) / 1_000;
+        (secs.max(1), AutoSaveDelayUnit::Seconds)
+    }
+}
+
+/// 数值 + 单位 → 毫秒（非法则回落默认）。
+pub(crate) fn auto_save_delay_from_parts(value: u64, unit: AutoSaveDelayUnit) -> u64 {
+    let Some(ms) = value.checked_mul(unit.factor_ms()) else {
+        return AUTO_SAVE_DELAY_MS_DEFAULT;
+    };
+    if ms < AUTO_SAVE_DELAY_MS_MIN || ms > AUTO_SAVE_DELAY_MS_MAX {
+        return AUTO_SAVE_DELAY_MS_DEFAULT;
+    }
+    ms
+}
+
 /// 粘贴剪贴板图片时应先存到何处。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ImagePasteBehavior {
@@ -247,6 +308,8 @@ pub(crate) struct AppPreferences {
     pub(crate) table_headers_visible: bool,
     pub(crate) image_paste_behavior: ImagePasteBehavior,
     pub(crate) link_update_on_move: LinkUpdateMode,
+    pub(crate) auto_save: bool,
+    pub(crate) auto_save_delay_ms: u64,
     pub(crate) export_include_toc: bool,
     pub(crate) export_theme: ExportThemeMode,
     pub(crate) keybindings: BTreeMap<String, Vec<String>>,
@@ -267,6 +330,8 @@ impl Default for AppPreferences {
             table_headers_visible: true,
             image_paste_behavior: ImagePasteBehavior::None,
             link_update_on_move: LinkUpdateMode::Ask,
+            auto_save: true,
+            auto_save_delay_ms: AUTO_SAVE_DELAY_MS_DEFAULT,
             export_include_toc: false,
             export_theme: ExportThemeMode::FollowEditor,
             keybindings: BTreeMap::new(),
@@ -460,6 +525,8 @@ struct EditorPreferencesFile {
     table_headers_visible: bool,
     image_paste_behavior: String,
     link_update_on_move: String,
+    auto_save: bool,
+    auto_save_delay_ms: u64,
 }
 
 /// 多行文本框内容 → 去尾部斜杠、去空行与重复项的镜像前缀列表。
@@ -533,6 +600,8 @@ impl From<&AppPreferences> for PreferencesFile {
                 table_headers_visible: value.table_headers_visible,
                 image_paste_behavior: value.image_paste_behavior.as_str().into(),
                 link_update_on_move: value.link_update_on_move.as_str().into(),
+                auto_save: value.auto_save,
+                auto_save_delay_ms: value.auto_save_delay_ms,
             },
             export: ExportPreferencesFile {
                 include_toc: value.export_include_toc,
@@ -761,6 +830,18 @@ fn app_preferences_from_toml_value(
         .and_then(|value| value.as_str())
         .map(LinkUpdateMode::from_str)
         .unwrap_or(LinkUpdateMode::Ask);
+    let auto_save = value
+        .get("editor")
+        .and_then(|editor| editor.get("auto_save"))
+        .and_then(|value| value.as_bool())
+        .unwrap_or(true);
+    let auto_save_delay_ms = value
+        .get("editor")
+        .and_then(|editor| editor.get("auto_save_delay_ms"))
+        .and_then(|value| value.as_integer())
+        .and_then(|n| u64::try_from(n).ok())
+        .map(normalize_auto_save_delay_ms)
+        .unwrap_or(AUTO_SAVE_DELAY_MS_DEFAULT);
     let mut export_include_toc = value
         .get("export")
         .and_then(|export| export.get("include_toc"))
@@ -858,6 +939,8 @@ fn app_preferences_from_toml_value(
         table_headers_visible,
         image_paste_behavior,
         link_update_on_move,
+        auto_save,
+        auto_save_delay_ms,
         export_include_toc,
         export_theme,
         keybindings,
@@ -880,6 +963,20 @@ pub(crate) fn set_link_update_on_move(mode: LinkUpdateMode) -> anyhow::Result<()
         preferences.link_update_on_move = mode;
     })?;
     Ok(())
+}
+
+/// 读取自动保存开关；读盘失败时回落默认开启。
+pub(crate) fn auto_save_enabled() -> bool {
+    read_app_preferences()
+        .map(|preferences| preferences.auto_save)
+        .unwrap_or(true)
+}
+
+/// 读取自动保存延迟（毫秒）；读盘失败时回落默认 900ms。
+pub(crate) fn auto_save_delay_ms() -> u64 {
+    read_app_preferences()
+        .map(|preferences| normalize_auto_save_delay_ms(preferences.auto_save_delay_ms))
+        .unwrap_or(AUTO_SAVE_DELAY_MS_DEFAULT)
 }
 
 /// 按系统语言列表推断默认语言。
@@ -1048,6 +1145,8 @@ pub(crate) fn save_preferences_from_window(
     default_theme_id: &str,
     image_paste_behavior: ImagePasteBehavior,
     link_update_on_move: LinkUpdateMode,
+    auto_save: bool,
+    auto_save_delay_ms: u64,
     export_include_toc: bool,
     export_theme: ExportThemeMode,
     keybindings: BTreeMap<String, Vec<String>>,
@@ -1061,6 +1160,8 @@ pub(crate) fn save_preferences_from_window(
         default_theme_id,
         image_paste_behavior,
         link_update_on_move,
+        auto_save,
+        auto_save_delay_ms,
         export_include_toc,
         export_theme,
         keybindings,
@@ -1078,6 +1179,8 @@ fn save_preferences_from_window_with_dirs(
     default_theme_id: &str,
     image_paste_behavior: ImagePasteBehavior,
     link_update_on_move: LinkUpdateMode,
+    auto_save: bool,
+    auto_save_delay_ms: u64,
     export_include_toc: bool,
     export_theme: ExportThemeMode,
     keybindings: BTreeMap<String, Vec<String>>,
@@ -1092,6 +1195,8 @@ fn save_preferences_from_window_with_dirs(
     preferences.default_theme_id = default_theme_id.into();
     preferences.image_paste_behavior = image_paste_behavior;
     preferences.link_update_on_move = link_update_on_move;
+    preferences.auto_save = auto_save;
+    preferences.auto_save_delay_ms = normalize_auto_save_delay_ms(auto_save_delay_ms);
     preferences.export_include_toc = export_include_toc;
     preferences.export_theme = export_theme;
     preferences.keybindings = normalize_shortcut_config(&keybindings);
@@ -1133,6 +1238,10 @@ pub(crate) struct PreferencesWindow {
     selected_theme_id: String,
     image_paste_behavior: ImagePasteBehavior,
     link_update_on_move: LinkUpdateMode,
+    auto_save: bool,
+    auto_save_delay_ms: u64,
+    auto_save_delay_unit: AutoSaveDelayUnit,
+    auto_save_delay_input: Entity<InputState>,
     export_include_toc: bool,
     export_theme: ExportThemeMode,
     keybindings: BTreeMap<String, Vec<String>>,
@@ -1140,6 +1249,8 @@ pub(crate) struct PreferencesWindow {
     saved_theme_id: String,
     saved_image_paste_behavior: ImagePasteBehavior,
     saved_link_update_on_move: LinkUpdateMode,
+    saved_auto_save: bool,
+    saved_auto_save_delay_ms: u64,
     saved_export_include_toc: bool,
     saved_export_theme: ExportThemeMode,
     saved_keybindings: BTreeMap<String, Vec<String>>,
@@ -1216,6 +1327,9 @@ impl PreferencesWindow {
         let startup_open = preferences.startup_open;
         let image_paste_behavior = preferences.image_paste_behavior;
         let link_update_on_move = preferences.link_update_on_move;
+        let auto_save = preferences.auto_save;
+        let auto_save_delay_ms = normalize_auto_save_delay_ms(preferences.auto_save_delay_ms);
+        let (delay_value, auto_save_delay_unit) = auto_save_delay_to_parts(auto_save_delay_ms);
         let export_include_toc = preferences.export_include_toc;
         let export_theme = preferences.export_theme;
         let keybindings = preferences.keybindings;
@@ -1237,12 +1351,28 @@ impl PreferencesWindow {
         });
         cx.subscribe(&mirrors_input, Self::on_mirrors_input_change)
             .detach();
+        let auto_save_delay_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .submit_on_enter(false)
+                .default_value(delay_value.to_string())
+        });
+        // 失焦回写规范值需要 Window，用 subscribe_in。
+        cx.subscribe_in(
+            &auto_save_delay_input,
+            window,
+            Self::on_auto_save_delay_input_change,
+        )
+        .detach();
         Self {
             nav: PreferencesNav::File,
             startup_open,
             selected_theme_id: selected_theme_id.clone(),
             image_paste_behavior,
             link_update_on_move,
+            auto_save,
+            auto_save_delay_ms,
+            auto_save_delay_unit,
+            auto_save_delay_input,
             export_include_toc,
             export_theme,
             keybindings: keybindings.clone(),
@@ -1250,6 +1380,8 @@ impl PreferencesWindow {
             saved_theme_id: selected_theme_id,
             saved_image_paste_behavior: image_paste_behavior,
             saved_link_update_on_move: link_update_on_move,
+            saved_auto_save: auto_save,
+            saved_auto_save_delay_ms: auto_save_delay_ms,
             saved_export_include_toc: export_include_toc,
             saved_export_theme: export_theme,
             saved_keybindings: keybindings,
@@ -1283,6 +1415,8 @@ impl PreferencesWindow {
             || self.selected_theme_id != self.saved_theme_id
             || self.image_paste_behavior != self.saved_image_paste_behavior
             || self.link_update_on_move != self.saved_link_update_on_move
+            || self.auto_save != self.saved_auto_save
+            || self.auto_save_delay_ms != self.saved_auto_save_delay_ms
             || self.export_include_toc != self.saved_export_include_toc
             || self.export_theme != self.saved_export_theme
             || normalize_shortcut_config(&self.keybindings)
@@ -1446,6 +1580,8 @@ impl PreferencesWindow {
             &self.selected_theme_id,
             self.image_paste_behavior,
             self.link_update_on_move,
+            self.auto_save,
+            self.auto_save_delay_ms,
             self.export_include_toc,
             self.export_theme,
             self.keybindings.clone(),
@@ -1524,6 +1660,8 @@ impl PreferencesWindow {
         self.saved_theme_id = self.selected_theme_id.clone();
         self.saved_image_paste_behavior = self.image_paste_behavior;
         self.saved_link_update_on_move = self.link_update_on_move;
+        self.saved_auto_save = self.auto_save;
+        self.saved_auto_save_delay_ms = self.auto_save_delay_ms;
         self.saved_export_include_toc = self.export_include_toc;
         self.saved_export_theme = self.export_theme;
         self.saved_keybindings = normalize_shortcut_config(&self.keybindings);
@@ -1656,6 +1794,74 @@ impl PreferencesWindow {
                     });
                 }
             });
+        let accent = theme.button_primary;
+        let auto_save_entity = cx.entity();
+        let auto_save = self.auto_save;
+        let auto_save_toggle =
+            Switch::new(ElementId::Name("preferences-toggle-auto-save".into()))
+                .checked(auto_save)
+                .color(accent)
+                .on_change(move |new_checked: bool, _, cx| {
+                    let value = new_checked;
+                    auto_save_entity.update(cx, |this, cx| {
+                        this.auto_save = value;
+                        cx.notify();
+                    });
+                });
+        let delay_units = [
+            AutoSaveDelayUnit::Seconds,
+            AutoSaveDelayUnit::Minutes,
+            AutoSaveDelayUnit::Hours,
+        ];
+        let delay_unit_labels: Vec<SharedString> = delay_units
+            .iter()
+            .map(|unit| SharedString::from(Self::auto_save_delay_unit_label(*unit, i18n)))
+            .collect();
+        let delay_unit_selected = delay_units
+            .iter()
+            .position(|unit| *unit == self.auto_save_delay_unit);
+        let delay_entity = cx.entity();
+        let delay_unit_select = Select::new(delay_unit_labels)
+            .id("preferences-auto-save-delay-unit")
+            .selected(delay_unit_selected)
+            .w(px(100.0))
+            .on_change(move |ix, _, window, cx| {
+                if let Some(unit) = delay_units.get(ix).copied() {
+                    let sync_to = delay_entity.update(cx, |this, cx| {
+                        this.auto_save_delay_unit = unit;
+                        let text = this.auto_save_delay_input.read(cx).value().to_string();
+                        let mut sync_to = None;
+                        if let Ok(value) = text.trim().parse::<u64>() {
+                            let ms = auto_save_delay_from_parts(value, unit);
+                            if this.auto_save_delay_ms != ms {
+                                this.auto_save_delay_ms = ms;
+                            }
+                            if value.checked_mul(unit.factor_ms()) != Some(ms) {
+                                let (canonical, resolved) = auto_save_delay_to_parts(ms);
+                                this.auto_save_delay_unit = resolved;
+                                if text.trim() != canonical.to_string() {
+                                    sync_to = Some(canonical.to_string());
+                                }
+                            }
+                        }
+                        cx.notify();
+                        sync_to
+                    });
+                    if let Some(text) = sync_to {
+                        delay_entity.update(cx, |this, cx| {
+                            this.auto_save_delay_input.update(cx, |input, cx| {
+                                input.set_value(text, window, cx);
+                            });
+                        });
+                    }
+                }
+            });
+        let delay_controls = div()
+            .flex()
+            .items_center()
+            .gap(px(8.0))
+            .child(div().w(px(100.0)).child(Input::new(&self.auto_save_delay_input)))
+            .child(delay_unit_select);
         let page = div()
             .w_full()
             .flex()
@@ -1664,6 +1870,16 @@ impl PreferencesWindow {
             .child(Self::setting_row(
                 &i18n.t("pref_startup_label", &[]),
                 select,
+                theme,
+            ))
+            .child(Self::setting_row(
+                &i18n.t("pref_auto_save", &[]),
+                auto_save_toggle,
+                theme,
+            ))
+            .child(Self::setting_row(
+                &i18n.t("pref_auto_save_delay", &[]),
+                delay_controls,
                 theme,
             ))
             .child(Self::setting_row(
@@ -1742,6 +1958,18 @@ impl PreferencesWindow {
             LinkUpdateMode::Ask => i18n.t("pref_link_update_ask", &[]),
             LinkUpdateMode::Always => i18n.t("pref_link_update_always", &[]),
             LinkUpdateMode::Never => i18n.t("pref_link_update_never", &[]),
+        }
+    }
+
+    /// 返回自动保存延迟单位的显示文案。
+    fn auto_save_delay_unit_label(
+        unit: AutoSaveDelayUnit,
+        i18n: &crate::i18n::I18nSnapshot,
+    ) -> String {
+        match unit {
+            AutoSaveDelayUnit::Seconds => i18n.t("pref_auto_save_delay_unit_seconds", &[]),
+            AutoSaveDelayUnit::Minutes => i18n.t("pref_auto_save_delay_unit_minutes", &[]),
+            AutoSaveDelayUnit::Hours => i18n.t("pref_auto_save_delay_unit_hours", &[]),
         }
     }
 
@@ -2335,6 +2563,36 @@ impl PreferencesWindow {
         cx.notify();
     }
 
+    /// 自动保存延迟输入：合法数值写入草稿毫秒；失焦后回写规范显示值。
+    fn on_auto_save_delay_input_change(
+        &mut self,
+        _input: &Entity<InputState>,
+        event: &InputEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match event {
+            InputEvent::Change => {
+                let text = self.auto_save_delay_input.read(cx).value();
+                if let Ok(value) = text.trim().parse::<u64>() {
+                    let ms = auto_save_delay_from_parts(value, self.auto_save_delay_unit);
+                    if self.auto_save_delay_ms != ms {
+                        self.auto_save_delay_ms = ms;
+                        cx.notify();
+                    }
+                }
+            }
+            InputEvent::Blur => {
+                let (value, _) = auto_save_delay_to_parts(self.auto_save_delay_ms);
+                let text = value.to_string();
+                self.auto_save_delay_input.update(cx, |input, cx| {
+                    input.set_value(text, window, cx);
+                });
+            }
+            _ => {}
+        }
+    }
+
     /// 镜像开关变更（草稿态，保存按钮生效）。
     fn on_use_mirrors_change(&mut self, checked: bool, cx: &mut Context<Self>) {
         self.use_mirrors = checked;
@@ -2746,13 +3004,15 @@ pub(crate) fn open_preferences_window(cx: &mut App) -> WindowHandle<PreferencesW
 #[cfg(test)]
 mod tests {
     use super::{
-        AppPreferences, ConfigRecoveryReason, EditorSettings, ExportThemeMode, ImagePasteBehavior,
-        LinkUpdateMode, PREFERENCES_CACHE_HITS, PendingConfigRecovery, PreferencesRecovery,
-        StartupOpenPreference, StatusBarButton, StatusBarPreferences, content_checksum,
+        AUTO_SAVE_DELAY_MS_DEFAULT, AUTO_SAVE_DELAY_MS_MAX, AUTO_SAVE_DELAY_MS_MIN,
+        AppPreferences, AutoSaveDelayUnit, ConfigRecoveryReason, EditorSettings, ExportThemeMode,
+        ImagePasteBehavior, LinkUpdateMode, PREFERENCES_CACHE_HITS, PendingConfigRecovery,
+        PreferencesRecovery, StartupOpenPreference, StatusBarButton, StatusBarPreferences,
+        auto_save_delay_from_parts, auto_save_delay_to_parts, content_checksum,
         hotkey_keys_from_values, hotkey_values_from_keys,
-        load_or_create_app_preferences_with_dirs_and_locales, open_preferences_window_with_state,
-        read_app_preferences_with_dirs, save_app_preferences_with_dirs,
-        save_preferences_from_window_with_dirs,
+        load_or_create_app_preferences_with_dirs_and_locales, normalize_auto_save_delay_ms,
+        open_preferences_window_with_state, read_app_preferences_with_dirs,
+        save_app_preferences_with_dirs, save_preferences_from_window_with_dirs,
     };
     use crate::components::ShortcutCommand;
     use crate::config::InimarkConfigDirs;
@@ -3057,6 +3317,8 @@ mod tests {
             "inimark-light",
             ImagePasteBehavior::None,
             LinkUpdateMode::Ask,
+            true,
+            AUTO_SAVE_DELAY_MS_DEFAULT,
             false,
             ExportThemeMode::FollowEditor,
             std::collections::BTreeMap::new(),
@@ -3122,6 +3384,29 @@ mod tests {
     }
 
     #[test]
+    fn auto_save_delay_helpers_normalize_and_roundtrip_parts() {
+        assert_eq!(normalize_auto_save_delay_ms(0), AUTO_SAVE_DELAY_MS_MIN);
+        assert_eq!(normalize_auto_save_delay_ms(499), AUTO_SAVE_DELAY_MS_MIN);
+        assert_eq!(normalize_auto_save_delay_ms(500), 500);
+        assert_eq!(
+            normalize_auto_save_delay_ms(AUTO_SAVE_DELAY_MS_MAX + 1),
+            AUTO_SAVE_DELAY_MS_MAX
+        );
+        assert_eq!(
+            auto_save_delay_to_parts(60_000),
+            (1, AutoSaveDelayUnit::Minutes)
+        );
+        assert_eq!(
+            auto_save_delay_from_parts(1, AutoSaveDelayUnit::Minutes),
+            60_000
+        );
+        assert_eq!(
+            auto_save_delay_from_parts(0, AutoSaveDelayUnit::Seconds),
+            AUTO_SAVE_DELAY_MS_DEFAULT
+        );
+    }
+
+    #[test]
     fn saves_and_reads_preferences() {
         let root =
             std::env::temp_dir().join(format!("inimark-preferences-save-{}", uuid::Uuid::new_v4()));
@@ -3133,6 +3418,8 @@ mod tests {
             table_headers_visible: false,
             image_paste_behavior: ImagePasteBehavior::CopyToAssetsFolder,
             link_update_on_move: LinkUpdateMode::Always,
+            auto_save: false,
+            auto_save_delay_ms: 5000,
             export_include_toc: false,
             export_theme: ExportThemeMode::Dark,
             keybindings: BTreeMap::new(),
@@ -3169,6 +3456,8 @@ mod tests {
             text.contains("link_update_on_move = \"always\""),
             "text: {text}"
         );
+        assert!(text.contains("auto_save = false"), "text: {text}");
+        assert!(text.contains("auto_save_delay_ms = 5000"), "text: {text}");
         assert!(text.contains("include_toc = false"), "text: {text}");
         assert!(text.contains("theme = \"dark\""), "text: {text}");
         let _ = std::fs::remove_dir_all(root);
@@ -3248,6 +3537,8 @@ mod tests {
             table_headers_visible: true,
             image_paste_behavior: ImagePasteBehavior::None,
             link_update_on_move: LinkUpdateMode::Ask,
+            auto_save: true,
+            auto_save_delay_ms: AUTO_SAVE_DELAY_MS_DEFAULT,
             export_include_toc: true,
             export_theme: ExportThemeMode::FollowEditor,
             keybindings: BTreeMap::new(),
@@ -3263,6 +3554,8 @@ mod tests {
             "inimark-light",
             ImagePasteBehavior::CopyToNamedAssetsFolder,
             LinkUpdateMode::Always,
+            false,
+            5000,
             false,
             ExportThemeMode::Dark,
             BTreeMap::from([("save_document".to_string(), vec!["ctrl-alt-s".to_string()])]),
@@ -3280,6 +3573,8 @@ mod tests {
             ImagePasteBehavior::CopyToNamedAssetsFolder
         );
         assert_eq!(saved.link_update_on_move, LinkUpdateMode::Always);
+        assert!(!saved.auto_save);
+        assert_eq!(saved.auto_save_delay_ms, 5000);
         assert!(!saved.export_include_toc);
         assert_eq!(saved.export_theme, ExportThemeMode::Dark);
         assert_eq!(
@@ -3317,6 +3612,8 @@ mod tests {
             "inimark-light",
             ImagePasteBehavior::None,
             LinkUpdateMode::Ask,
+            true,
+            AUTO_SAVE_DELAY_MS_DEFAULT,
             true,
             ExportThemeMode::FollowEditor,
             BTreeMap::new(),

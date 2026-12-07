@@ -12,7 +12,8 @@ pub(crate) mod preferences;
 pub(crate) use preferences::{
     ConfigRecoveryReason, EditorSettings, ExportThemeMode, ImagePasteBehavior, LinkUpdateMode,
     PendingConfigRecovery, StartupOpenPreference, apply_configured_language,
-    apply_configured_theme, first_existing_recent_markdown_file, import_language_config_and_select,
+    apply_configured_theme, auto_save_delay_ms, auto_save_enabled,
+    first_existing_recent_markdown_file, import_language_config_and_select,
     import_theme_config_and_select, link_update_on_move, load_or_create_app_preferences,
     open_preferences_window, read_app_preferences, set_link_update_on_move,
 };
