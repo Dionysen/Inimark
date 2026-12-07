@@ -212,7 +212,25 @@ pub(super) struct WorkspaceTreeNode {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum WorkspaceSelection {
     File(PathBuf),
+    Directory(PathBuf),
     Outline(String),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum WorkspaceCreateKind {
+    Note,
+    Folder,
+}
+
+/// Files 树内联改名（新建后命名；通用 F2 留给 MIG-V-05 复用）。
+pub(super) struct WorkspaceInlineRename {
+    path: PathBuf,
+    kind: WorkspaceCreateKind,
+    input: Entity<InputState>,
+    /// 笔记改名结束（或取消）后在当前窗口打开。
+    open_after: bool,
+    /// 已提交或取消，避免 Blur/Enter 双触发。
+    finished: bool,
 }
 
 #[derive(Default)]
@@ -242,6 +260,8 @@ pub(super) struct WorkspaceState {
     pub(super) panel_width: Option<f32>,
     /// 侧边栏拖拽会话（按下时的指针横坐标与起始宽度）。
     pub(super) resize_drag: Option<WorkspacePanelResizeDrag>,
+    /// 文件树内联改名（新建笔记/文件夹后）。
+    inline_rename: Option<WorkspaceInlineRename>,
 }
 
 #[cfg(test)]
@@ -888,6 +908,7 @@ impl Editor {
     ) {
         match kind {
             WorkspaceTreeKind::Directory(path) => {
+                self.workspace.selected = Some(WorkspaceSelection::Directory(path.clone()));
                 // `remove` 返回 true 表示原本是展开态，即这次是折叠。
                 if !self.workspace.expanded.remove(&id) {
                     self.workspace.expanded.insert(id.clone());
@@ -1031,6 +1052,370 @@ impl Editor {
         self.reset_workspace_panel_width(cx);
     }
 
+    /// 工具栏新建：按当前树选中项推断父目录（对齐 Web `getCreateTargetDirectory`）。
+    fn workspace_create_parent_dir(&self) -> Option<PathBuf> {
+        let root = self.workspace.root.as_ref()?;
+        Some(create_target_directory(
+            self.workspace.selected.as_ref(),
+            root,
+        ))
+    }
+
+    /// Files 工具栏 / 右键：在 `parent` 下新建空笔记并进入内联改名。
+    pub(super) fn create_workspace_note(
+        &mut self,
+        parent: PathBuf,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.create_workspace_entry(parent, WorkspaceCreateKind::Note, window, cx);
+    }
+
+    /// Files 工具栏 / 右键：在 `parent` 下新建文件夹并进入内联改名。
+    pub(super) fn create_workspace_folder(
+        &mut self,
+        parent: PathBuf,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.create_workspace_entry(parent, WorkspaceCreateKind::Folder, window, cx);
+    }
+
+    fn create_workspace_entry(
+        &mut self,
+        parent: PathBuf,
+        kind: WorkspaceCreateKind,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(root) = self.workspace.root.clone() else {
+            return;
+        };
+        if !is_path_inside_root(&parent, &root) {
+            return;
+        }
+
+        // 进行中的内联改名先提交，避免叠两个输入框。
+        if self.workspace.inline_rename.is_some() {
+            self.commit_inline_rename(Some(window), cx);
+        }
+
+        let i18n = cx.global::<crate::i18n::I18nManager>().snapshot();
+        let (base, ext) = match kind {
+            WorkspaceCreateKind::Note => (i18n.t("workspace_untitled", &[]), ".md"),
+            WorkspaceCreateKind::Folder => (i18n.t("workspace_new_folder", &[]), ""),
+        };
+        let siblings = sibling_entry_names(&parent);
+        let name = unique_child_name(&siblings, base.as_str(), ext);
+        let path = parent.join(&name);
+
+        let create_result = match kind {
+            WorkspaceCreateKind::Note => crate::atomic_file::write_text(&path, ""),
+            WorkspaceCreateKind::Folder => std::fs::create_dir_all(&path),
+        };
+        if let Err(err) = create_result {
+            self.show_workspace_create_failed_prompt(err.to_string(), window, cx);
+            return;
+        }
+
+        let parent_id = file_node_id(&parent);
+        self.workspace.expanded.insert(parent_id);
+        if matches!(kind, WorkspaceCreateKind::Folder) {
+            self.workspace.expanded.insert(file_node_id(&path));
+        }
+        self.ensure_directory_loaded(&parent);
+        self.reload_directory_children(&parent);
+
+        match kind {
+            WorkspaceCreateKind::Note => {
+                self.workspace.selected = Some(WorkspaceSelection::File(path.clone()));
+                if let Some(vault) = self.knowledge.vault.as_ref()
+                    && let Some(relative) = vault.relative(&path)
+                {
+                    self.knowledge.register_new_document(&relative, "");
+                }
+            }
+            WorkspaceCreateKind::Folder => {
+                self.workspace.selected = Some(WorkspaceSelection::Directory(path.clone()));
+            }
+        }
+
+        self.begin_inline_rename(path, kind, window, cx);
+        cx.notify();
+    }
+
+    fn show_workspace_create_failed_prompt(
+        &mut self,
+        detail: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let i18n = cx.global::<crate::i18n::I18nManager>().snapshot();
+        let ok = i18n.t("dialog_ok", &[]);
+        let title = i18n.t("workspace_create_failed", &[]);
+        let buttons = [ok.as_str()];
+        let prompt = window.prompt(PromptLevel::Warning, &title, Some(&detail), &buttons, cx);
+        cx.spawn(async move |_, _| {
+            let _ = prompt.await;
+        })
+        .detach();
+    }
+
+    /// 自库根向下展开并加载 `dir` 路径上的目录节点。
+    fn ensure_directory_loaded(&mut self, dir: &Path) {
+        let Some(root) = self.workspace.root.clone() else {
+            return;
+        };
+        if dir == root.as_path() {
+            return;
+        }
+        let Ok(relative) = dir.strip_prefix(&root) else {
+            return;
+        };
+        let mut current = root.clone();
+        for component in relative.components() {
+            current.push(component);
+            let id = file_node_id(&current);
+            self.workspace.expanded.insert(id.clone());
+            let depth = current
+                .strip_prefix(&root)
+                .map(|rel| rel.components().count())
+                .unwrap_or(1);
+            if let Some(tree) = self.workspace.file_tree.as_mut() {
+                let _ = load_workspace_directory(tree, &id, &current, depth);
+            }
+        }
+    }
+
+    /// 强制重扫目录直接子项（已加载也覆盖）。
+    fn reload_directory_children(&mut self, dir: &Path) {
+        let Some(root) = self.workspace.root.as_ref() else {
+            return;
+        };
+        let depth = if dir == root.as_path() {
+            0
+        } else {
+            dir.strip_prefix(root)
+                .map(|rel| rel.components().count())
+                .unwrap_or(1)
+        };
+        let id = file_node_id(dir);
+        if let Some(tree) = self.workspace.file_tree.as_mut()
+            && let Some(truncated) = reload_workspace_directory(tree, &id, dir, depth)
+        {
+            self.workspace.file_tree_truncated |= truncated;
+        }
+    }
+
+    fn begin_inline_rename(
+        &mut self,
+        path: PathBuf,
+        kind: WorkspaceCreateKind,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let default_label = file_label(&path);
+        let input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .default_value(default_label.as_str())
+                .submit_on_enter(true)
+        });
+        input.update(cx, |state, cx| {
+            let value = state.value().to_string();
+            let end = if matches!(kind, WorkspaceCreateKind::Note) {
+                value
+                    .rfind('.')
+                    .filter(|&idx| idx > 0)
+                    .unwrap_or(value.len())
+            } else {
+                value.len()
+            };
+            state.set_selected_range(0..end, cx);
+            state.focus(window, cx);
+        });
+        // 用 subscribe_in 拿 Window；禁止在回调里再 entity.update(Self)。
+        cx.subscribe_in(&input, window, Self::on_workspace_inline_rename_input)
+            .detach();
+        self.workspace.inline_rename = Some(WorkspaceInlineRename {
+            path,
+            kind,
+            input,
+            open_after: matches!(kind, WorkspaceCreateKind::Note),
+            finished: false,
+        });
+    }
+
+    fn on_workspace_inline_rename_input(
+        &mut self,
+        _input: &Entity<InputState>,
+        event: &InputEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match event {
+            InputEvent::PressEnter { .. } | InputEvent::Blur => {
+                self.commit_inline_rename(Some(window), cx);
+            }
+            _ => {}
+        }
+    }
+
+    /// Esc：取消内联改名但保留默认名；笔记仍打开（对齐 Web settle + onDone）。
+    pub(super) fn cancel_workspace_inline_rename(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(rename) = self.workspace.inline_rename.as_mut() else {
+            return;
+        };
+        if rename.finished {
+            return;
+        }
+        rename.finished = true;
+        let path = rename.path.clone();
+        let open_after = rename.open_after;
+        self.workspace.inline_rename = None;
+        if open_after {
+            self.open_workspace_file(path, window, cx);
+        }
+        cx.notify();
+    }
+
+    pub(super) fn has_workspace_inline_rename(&self) -> bool {
+        self.workspace.inline_rename.is_some()
+    }
+
+    fn commit_inline_rename(&mut self, window: Option<&mut Window>, cx: &mut Context<Self>) {
+        let Some(rename) = self.workspace.inline_rename.as_mut() else {
+            return;
+        };
+        if rename.finished {
+            return;
+        }
+        rename.finished = true;
+
+        let path = rename.path.clone();
+        let kind = rename.kind;
+        let open_after = rename.open_after;
+        let input = rename.input.clone();
+        let trimmed = input.read(cx).value().trim().to_string();
+        let original_name = file_label(&path);
+
+        let settle_path = path.clone();
+        let has_separator = trimmed.contains('/') || trimmed.contains(std::path::MAIN_SEPARATOR);
+        if trimmed.is_empty() || trimmed == original_name || has_separator {
+            self.workspace.inline_rename = None;
+            self.open_after_rename_if_needed(settle_path, open_after, window, cx);
+            cx.notify();
+            return;
+        }
+
+        let next_name = match kind {
+            WorkspaceCreateKind::Note => normalize_note_rename(&trimmed, &original_name),
+            WorkspaceCreateKind::Folder => trimmed.clone(),
+        };
+        let Some(parent) = path.parent().map(Path::to_path_buf) else {
+            self.workspace.inline_rename = None;
+            self.open_after_rename_if_needed(settle_path, open_after, window, cx);
+            cx.notify();
+            return;
+        };
+        let dest = parent.join(&next_name);
+        if dest == path || dest.exists() {
+            self.workspace.inline_rename = None;
+            self.open_after_rename_if_needed(settle_path, open_after, window, cx);
+            cx.notify();
+            return;
+        }
+
+        if let Err(err) = std::fs::rename(&path, &dest) {
+            self.workspace.inline_rename = None;
+            self.reload_directory_children(&parent);
+            if let Some(window) = window {
+                self.show_workspace_create_failed_prompt(err.to_string(), window, cx);
+            } else {
+                self.defer_show_create_failed(err.to_string(), cx);
+            }
+            cx.notify();
+            return;
+        }
+
+        if matches!(kind, WorkspaceCreateKind::Note)
+            && let Some(vault) = self.knowledge.vault.as_ref()
+            && let (Some(from), Some(to)) = (vault.relative(&path), vault.relative(&dest))
+        {
+            self.knowledge.rename_document(&from, &to);
+        }
+
+        if matches!(kind, WorkspaceCreateKind::Folder) {
+            let from_id = file_node_id(&path);
+            let to_id = file_node_id(&dest);
+            if self.workspace.expanded.remove(&from_id) {
+                self.workspace.expanded.insert(to_id);
+            }
+        }
+
+        self.workspace.inline_rename = None;
+        self.reload_directory_children(&parent);
+        match kind {
+            WorkspaceCreateKind::Note => {
+                self.workspace.selected = Some(WorkspaceSelection::File(dest.clone()));
+            }
+            WorkspaceCreateKind::Folder => {
+                self.workspace.selected = Some(WorkspaceSelection::Directory(dest.clone()));
+            }
+        }
+        self.open_after_rename_if_needed(dest, open_after, window, cx);
+        cx.notify();
+    }
+
+    fn open_after_rename_if_needed(
+        &mut self,
+        path: PathBuf,
+        open_after: bool,
+        window: Option<&mut Window>,
+        cx: &mut Context<Self>,
+    ) {
+        if !open_after {
+            return;
+        }
+        if let Some(window) = window {
+            self.open_workspace_file(path, window, cx);
+            return;
+        }
+        // 无 Window 时延后到当前 update 结束后再开，避免重入 Editor。
+        self.defer_open_workspace_file(path, cx);
+    }
+
+    fn defer_open_workspace_file(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        cx.spawn(async move |this: WeakEntity<Self>, cx| {
+            let Some(window) = cx.update(|cx| cx.active_window()) else {
+                return;
+            };
+            let _ = cx.update_window(window, |_, window, cx| {
+                let _ = this.update(cx, |this, cx| {
+                    this.open_workspace_file(path, window, cx);
+                });
+            });
+        })
+        .detach();
+    }
+
+    fn defer_show_create_failed(&mut self, detail: String, cx: &mut Context<Self>) {
+        cx.spawn(async move |this: WeakEntity<Self>, cx| {
+            let Some(window) = cx.update(|cx| cx.active_window()) else {
+                return;
+            };
+            let _ = cx.update_window(window, |_, window, cx| {
+                let _ = this.update(cx, |this, cx| {
+                    this.show_workspace_create_failed_prompt(detail, window, cx);
+                });
+            });
+        })
+        .detach();
+    }
+
     /// 渲染工作区文件面板。
     pub(super) fn render_workspace_panel(
         &mut self,
@@ -1070,19 +1455,64 @@ impl Editor {
         };
         // 侧栏顶部是标签栏：切换文件 / 搜索 / 标签 / 书签 / 链接。
         let header_tabs = self.render_knowledge_tabs(theme, i18n, cx);
-        let action_button = if search_open {
-            Button::new("workspace-search-close")
-                .label(i18n.t("workspace_search_close", &[]))
-                .compact()
-                .on_click(cx.listener(|this, _, _, cx| this.close_workspace_search(cx)))
+        let files_tab = !search_open
+            && matches!(
+                self.knowledge.tab,
+                crate::editor::knowledge::KnowledgeTab::Files
+                    | crate::editor::knowledge::KnowledgeTab::Search
+            );
+        let toolbar = if search_open {
+            h_flex().w_full().items_center().justify_end().child(
+                Button::new("workspace-search-close")
+                    .label(i18n.t("workspace_search_close", &[]))
+                    .compact()
+                    .on_click(cx.listener(|this, _, _, cx| this.close_workspace_search(cx))),
+            )
+        } else if files_tab {
+            h_flex()
+                .w_full()
+                .items_center()
+                .justify_end()
+                .gap(px(6.0))
+                .child(
+                    Button::new("workspace-new-file")
+                        .label(i18n.t("workspace_new_file", &[]))
+                        .compact()
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            if let Some(parent) = this.workspace_create_parent_dir() {
+                                this.create_workspace_note(parent, window, cx);
+                            }
+                        })),
+                )
+                .child(
+                    Button::new("workspace-new-folder")
+                        .label(i18n.t("workspace_new_folder", &[]))
+                        .compact()
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            if let Some(parent) = this.workspace_create_parent_dir() {
+                                this.create_workspace_folder(parent, window, cx);
+                            }
+                        })),
+                )
+                .child(
+                    Button::new("workspace-refresh-index")
+                        .label(i18n.t("knowledge_refresh", &[]))
+                        .compact()
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.knowledge.rebuild_index();
+                            cx.notify();
+                        })),
+                )
         } else {
-            Button::new("workspace-refresh-index")
-                .label(i18n.t("knowledge_refresh", &[]))
-                .compact()
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.knowledge.rebuild_index();
-                    cx.notify();
-                }))
+            h_flex().w_full().items_center().justify_end().child(
+                Button::new("workspace-refresh-index")
+                    .label(i18n.t("knowledge_refresh", &[]))
+                    .compact()
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.knowledge.rebuild_index();
+                        cx.notify();
+                    })),
+            )
         };
 
         Some(
@@ -1107,13 +1537,7 @@ impl Editor {
                         .border_b(px(d.dialog_border_width))
                         .border_color(theme.border)
                         .child(header_tabs)
-                        .child(
-                            h_flex()
-                                .w_full()
-                                .items_center()
-                                .justify_end()
-                                .child(action_button),
-                        ),
+                        .child(toolbar),
                 )
                 .child(body)
                 .into_any_element(),
@@ -1363,14 +1787,38 @@ impl Editor {
         let mut rows = Vec::new();
         flatten_file_tree(root, &self.workspace.expanded, 0, &mut rows);
         let selected_path = match &self.workspace.selected {
-            Some(WorkspaceSelection::File(path)) => Some(path.as_path()),
+            Some(WorkspaceSelection::File(path) | WorkspaceSelection::Directory(path)) => {
+                Some(path.as_path())
+            }
             _ => None,
         };
-        let row_elements = rows
-            .iter()
-            .enumerate()
-            .map(|(ix, row)| render_workspace_file_row(ix, row, selected_path, theme, cx))
-            .collect::<Vec<_>>();
+        let renaming_path = self
+            .workspace
+            .inline_rename
+            .as_ref()
+            .map(|rename| rename.path.as_path());
+        let rename_input = self
+            .workspace
+            .inline_rename
+            .as_ref()
+            .map(|rename| rename.input.clone());
+        let row_elements =
+            rows.iter()
+                .enumerate()
+                .map(|(ix, row)| {
+                    let row_path = match &row.node.kind {
+                        WorkspaceTreeKind::Directory(path)
+                        | WorkspaceTreeKind::MarkdownFile(path) => Some(path.as_path()),
+                        WorkspaceTreeKind::Heading { .. } => None,
+                    };
+                    let rename_for_row = if renaming_path == row_path {
+                        rename_input.clone()
+                    } else {
+                        None
+                    };
+                    render_workspace_file_row(ix, row, selected_path, rename_for_row, theme, cx)
+                })
+                .collect::<Vec<_>>();
 
         let panel = div()
             .w_full()
@@ -1594,6 +2042,7 @@ fn render_workspace_file_row(
     ix: usize,
     row: &FileTreeRow<'_>,
     selected_path: Option<&Path>,
+    rename_input: Option<Entity<InputState>>,
     theme: &Theme,
     cx: &mut Context<Editor>,
 ) -> AnyElement {
@@ -1620,12 +2069,18 @@ fn render_workspace_file_row(
         )
     };
     let selected = match &row.node.kind {
-        WorkspaceTreeKind::MarkdownFile(path) => selected_path == Some(path.as_path()),
-        WorkspaceTreeKind::Directory(_) | WorkspaceTreeKind::Heading { .. } => false,
+        WorkspaceTreeKind::MarkdownFile(path) | WorkspaceTreeKind::Directory(path) => {
+            selected_path == Some(path.as_path())
+        }
+        WorkspaceTreeKind::Heading { .. } => false,
     };
     let node_id = row.node.id.clone();
     let kind = row.node.kind.clone();
     let label = row.node.label.clone();
+    let folder_path = match &row.node.kind {
+        WorkspaceTreeKind::Directory(path) => Some(path.clone()),
+        _ => None,
+    };
     let row_bg = if selected {
         theme.border
     } else {
@@ -1633,8 +2088,35 @@ fn render_workspace_file_row(
     };
     let hover_bg = theme.border;
     let row_depth = row.depth;
+    let editor = cx.entity();
+    let i18n = cx.global::<crate::i18n::I18nManager>().snapshot();
+    let add_file_label = i18n.t("workspace_ctx_add_file", &[]);
+    let add_folder_label = i18n.t("workspace_ctx_add_folder", &[]);
 
-    div()
+    let label_el: AnyElement = if let Some(input) = rename_input {
+        div()
+            .flex_1()
+            .min_w(px(0.0))
+            .child(Input::new(&input))
+            .into_any_element()
+    } else {
+        div()
+            .flex_1()
+            .min_w(px(0.0))
+            .overflow_hidden()
+            .truncate()
+            .text_size(px(t.text_size * 0.9))
+            .line_height(px(t.text_size * t.text_line_height))
+            .text_color(if selected {
+                theme.foreground
+            } else {
+                theme.muted_foreground
+            })
+            .child(label)
+            .into_any_element()
+    };
+
+    let row_el = div()
         .id(("ws-file-row", ix))
         .debug_selector(move || format!("ws-tree-row-{ix}"))
         .h(px(WORKSPACE_ROW_HEIGHT))
@@ -1645,6 +2127,9 @@ fn render_workspace_file_row(
         .bg(row_bg)
         .hover(move |this| this.bg(hover_bg))
         .on_click(cx.listener(move |this, _, window, cx| {
+            if this.workspace.inline_rename.is_some() {
+                return;
+            }
             this.on_workspace_row_click(node_id.clone(), kind.clone(), window, cx);
         }))
         .child(
@@ -1673,23 +2158,36 @@ fn render_workspace_file_row(
                         .text_color(icon_color)
                         .into_any_element(),
                 )
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w(px(0.0))
-                        .overflow_hidden()
-                        .truncate()
-                        .text_size(px(t.text_size * 0.9))
-                        .line_height(px(t.text_size * t.text_line_height))
-                        .text_color(if selected {
-                            theme.foreground
-                        } else {
-                            theme.muted_foreground
-                        })
-                        .child(label),
-                ),
-        )
-        .into_any_element()
+                .child(label_el),
+        );
+
+    if let Some(folder_path) = folder_path {
+        row_el
+            .context_menu(move |menu, _window, _cx| {
+                let editor = editor.clone();
+                let folder_for_file = folder_path.clone();
+                let folder_for_folder = folder_path.clone();
+                menu.item(PopupMenuItem::new(add_file_label.clone()).on_click({
+                    let editor = editor.clone();
+                    move |_, window, cx| {
+                        editor.update(cx, |this, cx| {
+                            this.create_workspace_note(folder_for_file.clone(), window, cx);
+                        });
+                    }
+                }))
+                .item(PopupMenuItem::new(add_folder_label.clone()).on_click({
+                    let editor = editor.clone();
+                    move |_, window, cx| {
+                        editor.update(cx, |this, cx| {
+                            this.create_workspace_folder(folder_for_folder.clone(), window, cx);
+                        });
+                    }
+                }))
+            })
+            .into_any_element()
+    } else {
+        row_el.into_any_element()
+    }
 }
 
 /// 判断路径是否为 Markdown 文件（`md` 后缀）。
@@ -1807,6 +2305,106 @@ fn scan_workspace_dir_at(
         },
         truncated,
     ))
+}
+
+/// 同级唯一名：`base` / `base 1` / `base 2`…（大小写不敏感，对齐 Web）。
+fn unique_child_name(existing: &HashSet<String>, base: &str, ext: &str) -> String {
+    let full = format!("{base}{ext}");
+    if !existing.contains(&full.to_ascii_lowercase()) {
+        return full;
+    }
+    for i in 1..1000 {
+        let candidate = format!("{base} {i}{ext}");
+        if !existing.contains(&candidate.to_ascii_lowercase()) {
+            return candidate;
+        }
+    }
+    format!("{base} {}{ext}", uuid::Uuid::new_v4())
+}
+
+/// 工具栏新建目标目录：单选文件夹→其下；单选文件→父目录；否则库根。
+fn create_target_directory(selected: Option<&WorkspaceSelection>, root: &Path) -> PathBuf {
+    match selected {
+        Some(WorkspaceSelection::Directory(path)) => path.clone(),
+        Some(WorkspaceSelection::File(path)) => path
+            .parent()
+            .map(Path::to_path_buf)
+            .unwrap_or_else(|| root.to_path_buf()),
+        Some(WorkspaceSelection::Outline(_)) | None => root.to_path_buf(),
+    }
+}
+
+fn sibling_entry_names(parent: &Path) -> HashSet<String> {
+    let mut names = HashSet::new();
+    let Ok(entries) = std::fs::read_dir(parent) else {
+        return names;
+    };
+    for entry in entries.flatten() {
+        if let Some(name) = entry.file_name().to_str() {
+            names.insert(name.to_ascii_lowercase());
+        }
+    }
+    names
+}
+
+fn is_path_inside_root(path: &Path, root: &Path) -> bool {
+    let root = std::fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
+    // 目标可能尚未存在（即将创建）：尽量规范化已有父目录再拼接文件名。
+    let path = match std::fs::canonicalize(path) {
+        Ok(path) => path,
+        Err(_) => {
+            let parent = path
+                .parent()
+                .and_then(|parent| std::fs::canonicalize(parent).ok())
+                .unwrap_or_else(|| {
+                    path.parent()
+                        .map(Path::to_path_buf)
+                        .unwrap_or_else(|| path.to_path_buf())
+                });
+            match path.file_name() {
+                Some(name) => parent.join(name),
+                None => parent,
+            }
+        }
+    };
+    path == root || path.starts_with(&root)
+}
+
+fn normalize_note_rename(trimmed: &str, original_name: &str) -> String {
+    let original_ext = Path::new(original_name)
+        .extension()
+        .map(|ext| format!(".{}", ext.to_string_lossy()))
+        .unwrap_or_else(|| ".md".to_string());
+    if Path::new(trimmed).extension().is_some() {
+        trimmed.to_string()
+    } else {
+        format!("{trimmed}{original_ext}")
+    }
+}
+
+/// 强制重读目录子项（已加载也覆盖），供新建后刷新。
+fn reload_workspace_directory(
+    node: &mut WorkspaceTreeNode,
+    target_id: &str,
+    path: &Path,
+    depth: usize,
+) -> Option<bool> {
+    if node.id == target_id {
+        match scan_workspace_dir_at(path, depth, depth == 0, WORKSPACE_SCAN_MAX_ENTRIES) {
+            Ok((scanned, truncated)) => {
+                node.children = scanned.children;
+                node.loaded = true;
+                return Some(truncated);
+            }
+            Err(_) => return None,
+        }
+    }
+    for child in &mut node.children {
+        if let Some(truncated) = reload_workspace_directory(child, target_id, path, depth) {
+            return Some(truncated);
+        }
+    }
+    None
 }
 
 /// 延迟读取展开目录的直接子项，并更新原树节点。
@@ -2056,9 +2654,10 @@ mod tests {
         WORKSPACE_PANEL_RESIZE_MIN_WIDTH, WORKSPACE_SCAN_MAX_DEPTH, WORKSPACE_SCAN_MAX_ENTRIES,
         WORKSPACE_SEARCH_MAX_HITS, WorkspaceSearchOptions, WorkspaceSelection, WorkspaceState,
         WorkspaceTreeKind, WorkspaceTreeNode, build_outline_tree, clamp_side_panel_width_with_both,
-        clamp_workspace_panel_resize_width, find_outline_line, flatten_file_tree,
-        load_workspace_directory, locate_source_match, outline_tree_item, prune_outline_state,
-        scan_workspace_dir, scan_workspace_dir_at, search_workspace,
+        clamp_workspace_panel_resize_width, create_target_directory, find_outline_line,
+        flatten_file_tree, is_path_inside_root, load_workspace_directory, locate_source_match,
+        normalize_note_rename, outline_tree_item, prune_outline_state, scan_workspace_dir,
+        scan_workspace_dir_at, search_workspace, unique_child_name,
         workspace_panel_width_for_viewport,
     };
     use std::collections::HashSet;
@@ -2642,5 +3241,58 @@ mod tests {
 
         assert!(locate_source_match(source, "missing", 1, false, false).is_none());
         assert!(locate_source_match(source, "", 1, false, false).is_none());
+    }
+
+    #[test]
+    fn unique_child_name_adds_numeric_suffix_case_insensitively() {
+        let mut existing = HashSet::new();
+        existing.insert("untitled.md".to_string());
+        existing.insert("untitled 1.md".to_string());
+        assert_eq!(
+            unique_child_name(&existing, "Untitled", ".md"),
+            "Untitled 2.md"
+        );
+        assert_eq!(
+            unique_child_name(&HashSet::new(), "新建文件夹", ""),
+            "新建文件夹"
+        );
+    }
+
+    #[test]
+    fn create_target_directory_follows_web_selection_rules() {
+        let root = PathBuf::from("/vault");
+        let folder = PathBuf::from("/vault/docs");
+        let file = PathBuf::from("/vault/docs/a.md");
+        assert_eq!(
+            create_target_directory(Some(&WorkspaceSelection::Directory(folder.clone())), &root),
+            folder
+        );
+        assert_eq!(
+            create_target_directory(Some(&WorkspaceSelection::File(file)), &root),
+            PathBuf::from("/vault/docs")
+        );
+        assert_eq!(create_target_directory(None, &root), root);
+    }
+
+    #[test]
+    fn normalize_note_rename_keeps_or_restores_md_extension() {
+        assert_eq!(normalize_note_rename("hello", "未命名.md"), "hello.md");
+        assert_eq!(normalize_note_rename("hello.md", "未命名.md"), "hello.md");
+    }
+
+    #[test]
+    fn path_inside_root_rejects_escape() {
+        let root =
+            std::env::temp_dir().join(format!("inimark-root-bound-{}", uuid::Uuid::new_v4()));
+        let outside = root.with_file_name(format!("inimark-root-outside-{}", uuid::Uuid::new_v4()));
+        let child = root.join("nested");
+        fs::create_dir_all(&child).unwrap();
+        fs::create_dir_all(&outside).unwrap();
+        assert!(is_path_inside_root(&root, &root));
+        assert!(is_path_inside_root(&child, &root));
+        assert!(is_path_inside_root(&child.join("new.md"), &root));
+        assert!(!is_path_inside_root(&outside, &root));
+        let _ = fs::remove_dir_all(&root);
+        let _ = fs::remove_dir_all(&outside);
     }
 }

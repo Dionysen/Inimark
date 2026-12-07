@@ -118,8 +118,7 @@ crates/inimark-ssg        静态站生成与本地预览
 | `Vault::open` 对不存在的根目录返回空库 | UI 会把错误路径当成“空库”展示，用户得不到任何提示 | 先 `metadata` 检查根目录；不存在或不是目录直接报 `io::Error`（子目录权限问题仍忽略） |
 | `knowledge.rs` 测试用 `use super::*` | 把 `rgpui::*` 的 `test` 属性宏带入，`#[test]` 被解析成异步测试宏，递归爆掉 | 测试模块改为显式导入 `KnowledgeState`，并移到文件末尾 |
 
-**尚未接线**（已知缺口，阶段 1 继续）：文件树的新建/改名/删除与拖拽还没接到
-`KnowledgeState::rename_document`；图谱面板尚未画布化（目前只有 `knowledge_graph()`
+**尚未接线**（已知缺口，阶段 1 继续）：通用 F2 重命名、删除、拖拽；图谱面板尚未画布化（目前只有 `knowledge_graph()`
 取数入口）；双链自动补全与悬停预览未做。
 
 #### 阶段 1 进展：打开文件夹为库（MIG-V-01）
@@ -128,11 +127,19 @@ crates/inimark-ssg        静态站生成与本地预览
 - `vault_root_pinned` 钉住库根，不被「当前文件父目录」启发式冲掉；开库只开左侧工作区，正文不动；
 - 上次库根落配置目录 `.last-vault`；启动（含命令行开文件）对首窗恢复库根+侧栏。
 
+#### 阶段 1 进展：树内新建（MIG-V-04）
+
+- Files 工具栏「新建笔记 / 新建文件夹」+ 文件夹右键「添加」；目标目录按选中项推断（同 Web）；
+- 默认唯一名落盘后树内联改名；笔记改名（或 Esc 保留默认名）后再打开；空 `.md`；
+- 新建后刷新父目录子项并增量登记索引（`register_new_document` / `rename_document`）。
+
 ### 阶段 1：窗口外壳与库面板（P0）
 
+壳层对齐原则见 `requirements.md` **G-6**：侧边栏、tab、tab 内工具栏、悬浮 chrome 尽量与 Web 同构，不另起信息架构。
+
 1. 在 `editor/workspace.rs` 基础上扩展为库面板：用 `inimark-core::Vault` 扫描，用 `VaultSession` 读写会话。（打开库入口已完成）
-2. 双侧栏标签容器（左右可配）、状态栏、标题栏菜单。
-3. 文件树操作：新建 / 重命名 / 删除 / 拖拽，接 `LinkIndex::rename_file` 与 `TagIndex::rename_file`。
+2. 双侧栏标签容器（左右可配）、状态栏、标题栏菜单；Files 等 tab 补齐与 Web 对应的工具栏按钮。
+3. 文件树操作：新建（已完成）/ 重命名 / 删除 / 拖拽，接 `LinkIndex::rename_file` 与 `TagIndex::rename_file`。
 
 **验收**：能打开真实库、浏览与编辑、重开后会话恢复。
 

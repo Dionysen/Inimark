@@ -159,9 +159,13 @@ impl Editor {
     pub(super) fn on_dismiss_transient_ui(
         &mut self,
         _: &DismissTransientUi,
-        _window: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.has_workspace_inline_rename() {
+            self.cancel_workspace_inline_rename(window, cx);
+            return;
+        }
         self.dismiss_contextual_overlays(cx);
     }
 

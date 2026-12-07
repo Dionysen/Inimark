@@ -174,8 +174,16 @@ impl KnowledgeState {
         self.tags.set_file_content(relative, text);
     }
 
+    /// 树内新建笔记后登记到双链索引（空文亦可）。
+    pub(super) fn register_new_document(&mut self, relative: &str, text: &str) {
+        if !self.indexed {
+            return;
+        }
+        self.links.register_file(relative);
+        self.index_document(relative, text);
+    }
+
     /// 文件改名 / 移动后同步索引、会话与书签。
-    #[allow(dead_code)]
     pub(super) fn rename_document(&mut self, from: &str, to: &str) {
         self.links.rename_file(from, to);
         self.tags.rename_file(from, to);

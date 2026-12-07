@@ -497,7 +497,7 @@ mod tests {
         std::fs::create_dir_all(&root).unwrap();
         let vault = root.join("notes");
         std::fs::create_dir_all(&vault).unwrap();
-        let dirs = InimarkConfigDirs::from_root(&root.join("cfg"));
+        let dirs = InimarkConfigDirs::from_root(root.join("cfg"));
         assert!(read_last_vault_with_dirs(&dirs).unwrap().is_none());
         record_last_vault_with_dirs(&vault, &dirs).unwrap();
         let loaded = read_last_vault_with_dirs(&dirs).unwrap().expect("saved");
