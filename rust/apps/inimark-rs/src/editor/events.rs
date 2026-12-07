@@ -974,15 +974,32 @@ impl Editor {
             }
             self.focus_block(new_paragraph.entity_id());
         } else {
-            block.update(cx, |block, _cx| block.make_separator());
-            let new_paragraph = Self::new_block(cx, BlockRecord::paragraph(String::new()));
-            self.document.insert_blocks_at(
-                location.parent,
-                location.index + 1,
-                vec![new_paragraph.clone()],
-                cx,
-            );
-            self.focus_block(new_paragraph.entity_id());
+            // 文首根块且恰好 `---` → YAML front matter（对齐 Web）；否则分隔线。
+            let opens_front_matter = location.parent.is_none()
+                && location.index == 0
+                && text.trim_end_matches('\r').trim() == "---";
+            if opens_front_matter {
+                block.update(cx, |block, _cx| block.make_front_matter());
+                let new_paragraph = Self::new_block(cx, BlockRecord::paragraph(String::new()));
+                self.document.insert_blocks_at(
+                    location.parent,
+                    location.index + 1,
+                    vec![new_paragraph],
+                    cx,
+                );
+                self.focus_block(block.entity_id());
+                Self::reset_block_cursor(block, 0, cx);
+            } else {
+                block.update(cx, |block, _cx| block.make_separator());
+                let new_paragraph = Self::new_block(cx, BlockRecord::paragraph(String::new()));
+                self.document.insert_blocks_at(
+                    location.parent,
+                    location.index + 1,
+                    vec![new_paragraph.clone()],
+                    cx,
+                );
+                self.focus_block(new_paragraph.entity_id());
+            }
         }
 
         self.rebuild_image_runtimes(cx);

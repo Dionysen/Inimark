@@ -535,6 +535,7 @@ impl Editor {
                 kind,
                 BlockKind::Table
                     | BlockKind::CodeBlock { .. }
+                    | BlockKind::FrontMatter
                     | BlockKind::Comment
                     | BlockKind::HtmlBlock
                     | BlockKind::MathBlock
@@ -562,6 +563,22 @@ impl Editor {
             ),
             BlockKind::CodeBlock { .. } => {
                 self.push_code_block_mapping(block, quote_depth, absolute_start, mappings, cx)
+            }
+            BlockKind::FrontMatter => {
+                // 粗粒度：整块映射到 `---\n{body}\n---` 字节长度（细粒度可后续对齐 code map）。
+                let line = block.read(cx).record.markdown_line(0, None);
+                if quote_depth == 0 {
+                    line.len()
+                } else {
+                    Self::wrap_source_mapping_with_quotes(
+                        line.clone(),
+                        (0..=line.len()).collect(),
+                        (0..=line.len()).collect(),
+                        quote_depth,
+                    )
+                    .0
+                    .len()
+                }
             }
             BlockKind::MermaidBlock => {
                 self.push_mermaid_block_mapping(block, quote_depth, absolute_start, mappings, cx)

@@ -600,6 +600,15 @@ impl DocumentTree {
                 }
                 lines.push(format!("{indentation}{fence}"));
             }
+            BlockKind::FrontMatter => {
+                let indentation = " ".repeat(indent_columns);
+                lines.push(format!("{indentation}---"));
+                let content = block_ref.record.title.plain_text();
+                for yaml_line in content.split('\n') {
+                    lines.push(format!("{indentation}{yaml_line}"));
+                }
+                lines.push(format!("{indentation}---"));
+            }
             BlockKind::Quote => {
                 let title_to_markdown =
                     CalloutVariant::escape_quote_header(&block_ref.record.title_to_markdown());

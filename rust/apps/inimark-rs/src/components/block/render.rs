@@ -2483,6 +2483,30 @@ impl Render for Block {
             .is_some_and(|range| range.is_empty());
 
         let content = match self.kind() {
+            BlockKind::FrontMatter => {
+                // 对齐 Web `<yaml-block>`：等宽 + 面板底，无语言条。
+                focused_base
+                    .w_full()
+                    .bg(theme.muted)
+                    .rounded_sm()
+                    .border_1()
+                    .border_color(theme.border)
+                    .pl(px(d.code_block_padding_x))
+                    .pr(px(d.code_block_padding_x))
+                    .py(px(d.code_block_padding_y))
+                    .mb(px(d.h1_margin_bottom))
+                    .font(crate::theme::code_text_font())
+                    .text_size(px(t.code_size))
+                    .text_color(theme.foreground)
+                    .line_height(rems(t.text_line_height))
+                    .child(
+                        div()
+                            .min_w(px(0.0))
+                            .w_full()
+                            .child(TextBlockElement::new(cx.entity(), is_placeholder)),
+                    )
+                    .into_any_element()
+            }
             BlockKind::Separator => {
                 let base = focused_base.py(px(d.separator_margin_y));
                 let base = if whole_block_selected {

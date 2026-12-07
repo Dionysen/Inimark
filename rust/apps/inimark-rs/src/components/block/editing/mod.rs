@@ -77,7 +77,7 @@ pub(crate) enum EditMode {
 impl EditMode {
     /// 按块类型推导编辑模式。
     fn for_kind(kind: &BlockKind) -> Self {
-        if kind.is_code_block() {
+        if kind.is_code_block() || kind.is_front_matter() {
             Self::CodeBlockRaw
         } else if matches!(
             kind,
@@ -1938,6 +1938,20 @@ impl Block {
     pub(crate) fn make_separator(&mut self) {
         self.reset_inline_projection();
         self.record.set_kind(BlockKind::Separator);
+        self.record.set_title(InlineTextTree::plain(String::new()));
+        self.quote_reparse_requested = false;
+        self.sync_edit_mode_from_kind();
+        self.refresh_render_cache();
+        self.assign_collapsed_selection_offset(0, CaretAffinity::Default, None);
+        self.marked_range = None;
+        self.cursor_blink_epoch = Instant::now();
+        self.clear_vertical_motion();
+    }
+
+    /// 原地把本块转为空的 YAML front matter（文首 `---` + Enter）。
+    pub(crate) fn make_front_matter(&mut self) {
+        self.reset_inline_projection();
+        self.record.set_kind(BlockKind::FrontMatter);
         self.record.set_title(InlineTextTree::plain(String::new()));
         self.quote_reparse_requested = false;
         self.sync_edit_mode_from_kind();

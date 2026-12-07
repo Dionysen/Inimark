@@ -188,6 +188,7 @@ impl Editor {
                 | BlockKind::Separator
                 | BlockKind::Table
                 | BlockKind::CodeBlock { .. }
+                | BlockKind::FrontMatter
                 | BlockKind::MathBlock
                 | BlockKind::MermaidBlock
                 | BlockKind::HtmlBlock

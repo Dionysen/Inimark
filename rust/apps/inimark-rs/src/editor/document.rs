@@ -950,6 +950,31 @@ fn comment_block(cx: &mut Context<Editor>, markdown: String) -> Entity<super::Bl
     Editor::new_block(cx, BlockRecord::comment(markdown))
 }
 
+/// 构造 YAML front matter 块实体。
+fn front_matter_block(cx: &mut Context<Editor>, body: String) -> Entity<super::Block> {
+    Editor::new_block(cx, BlockRecord::front_matter(body))
+}
+
+/// 文首 `---` … `---`/`...` 收成 FrontMatter；无闭合围栏则返回 None（交给 Separator）。
+fn collect_front_matter_block(
+    cx: &mut Context<Editor>,
+    lines: &[String],
+    start: usize,
+) -> Option<(Entity<super::Block>, usize)> {
+    let opener = lines.get(start)?.trim_end_matches('\r').trim_end();
+    if opener != "---" {
+        return None;
+    }
+    for close in (start + 1)..lines.len() {
+        let line = lines[close].trim_end_matches('\r').trim_end();
+        if line == "---" || line == "..." {
+            let body = lines[start + 1..close].join("\n");
+            return Some((front_matter_block(cx, body), close + 1));
+        }
+    }
+    None
+}
+
 /// 构造链接/图片引用定义块实体（渲染视图隐藏）。
 fn reference_definition_block(cx: &mut Context<Editor>, markdown: String) -> Entity<super::Block> {
     Editor::new_block(cx, BlockRecord::reference_definition(markdown))
@@ -1229,6 +1254,16 @@ impl Editor {
                 for _ in 0..preserved_empty_blocks {
                     roots.push(native_block(cx, BlockKind::Paragraph, String::new()));
                 }
+                continue;
+            }
+
+            // 仅绝对文档开头的闭合 YAML front matter（对齐 Web front_matter）。
+            if start == 0
+                && roots.is_empty()
+                && let Some((block, next_index)) = collect_front_matter_block(cx, lines, index)
+            {
+                roots.push(block);
+                index = next_index;
                 continue;
             }
 
@@ -4682,6 +4717,51 @@ mod tests {
                 editor.document.markdown_text(cx),
                 "跨行的行内代码： `第一行 第二行`"
             );
+        });
+    }
+
+    #[rgpui::test]
+    async fn doc_start_yaml_front_matter_parses_and_round_trips(cx: &mut TestAppContext) {
+        let markdown = "---\ntitle: Hello\ndate: 2024-01-01\n---\n\nbody".to_string();
+        let editor = cx.new(|cx| Editor::from_markdown(cx, markdown.clone(), None));
+
+        editor.update(cx, |editor, cx| {
+            let visible = editor.document.visible_blocks();
+            assert!(visible.len() >= 2);
+            assert_eq!(visible[0].entity.read(cx).kind(), BlockKind::FrontMatter);
+            assert_eq!(
+                visible[0].entity.read(cx).rendered_text(),
+                "title: Hello\ndate: 2024-01-01"
+            );
+            assert_eq!(editor.document.markdown_text(cx), markdown);
+        });
+    }
+
+    #[rgpui::test]
+    async fn unclosed_leading_dashes_stay_separator(cx: &mut TestAppContext) {
+        let markdown = "---\n\nbody".to_string();
+        let editor = cx.new(|cx| Editor::from_markdown(cx, markdown, None));
+
+        editor.update(cx, |editor, cx| {
+            let visible = editor.document.visible_blocks();
+            assert_eq!(visible[0].entity.read(cx).kind(), BlockKind::Separator);
+        });
+    }
+
+    #[rgpui::test]
+    async fn dashes_after_paragraph_are_setext_heading_not_front_matter(
+        cx: &mut TestAppContext,
+    ) {
+        let markdown = "Title\n---\n\nbody".to_string();
+        let editor = cx.new(|cx| Editor::from_markdown(cx, markdown, None));
+
+        editor.update(cx, |editor, cx| {
+            let visible = editor.document.visible_blocks();
+            assert_eq!(
+                visible[0].entity.read(cx).kind(),
+                BlockKind::Heading { level: 2 }
+            );
+            assert_eq!(visible[0].entity.read(cx).rendered_text(), "Title");
         });
     }
 }

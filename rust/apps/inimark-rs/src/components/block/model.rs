@@ -129,6 +129,8 @@ pub enum BlockKind {
     FootnoteDefinition,
     /// 原生管道表格块。
     Table,
+    /// 文档开头的 YAML front matter（`---` … `---`），对齐 Web `<yaml-block>`。
+    FrontMatter,
     /// 围栏代码块，带可选语言信息串。
     CodeBlock { language: Option<SharedString> },
     /// 可见 HTML 注释块，按原始注释文本保留。
@@ -189,6 +191,7 @@ impl BlockKind {
             self,
             Self::Table
                 | Self::CodeBlock { .. }
+                | Self::FrontMatter
                 | Self::MathBlock
                 | Self::MermaidBlock
                 | Self::HtmlBlock
@@ -218,6 +221,7 @@ impl BlockKind {
             Self::Separator
                 | Self::Table
                 | Self::CodeBlock { .. }
+                | Self::FrontMatter
                 | Self::MathBlock
                 | Self::MermaidBlock
                 | Self::HtmlBlock
@@ -236,12 +240,18 @@ impl BlockKind {
         self.is_code_block()
             || matches!(
                 self,
-                Self::MathBlock
+                Self::FrontMatter
+                    | Self::MathBlock
                     | Self::HtmlBlock
                     | Self::MermaidBlock
                     | Self::Comment
                     | Self::RawMarkdown
             )
+    }
+
+    /// 是否为 YAML front matter 块。
+    pub fn is_front_matter(&self) -> bool {
+        matches!(self, Self::FrontMatter)
     }
 
     /// 是否为脚注定义。
@@ -283,6 +293,7 @@ impl BlockKind {
                     | Self::MermaidBlock
                     | Self::RawMarkdown
             )
+        // FrontMatter 仅文档根：不嵌套进列表。
     }
 
     /// 返回换行时的兄弟块类型。
@@ -591,6 +602,11 @@ impl BlockRecord {
         record
     }
 
+    /// 创建 YAML front matter 块；`body` 为围栏内文本（不含首尾 `---`）。
+    pub fn front_matter(body: impl Into<String>) -> Self {
+        Self::with_plain_text(BlockKind::FrontMatter, body)
+    }
+
     /// 创建链接/图片引用定义块。
     ///
     /// 这类块不产生可见输出（对齐 GitHub/Typora），但仍按原始 Markdown 保留，
@@ -742,6 +758,10 @@ impl BlockRecord {
             }
             BlockKind::Table => String::new(),
             BlockKind::CodeBlock { .. } => title_to_markdown,
+            BlockKind::FrontMatter => {
+                let body = self.title.plain_text();
+                format!("---\n{body}\n---")
+            }
             BlockKind::RawMarkdown
             | BlockKind::Comment
             | BlockKind::HtmlBlock
