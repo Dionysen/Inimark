@@ -80,6 +80,7 @@ cargo check -p inimark --no-default-features
 | MIG-E-04 | 脚注完整渲染 | partial | P2 | — | 定义与引用可跳转、预览可读 | 样张含脚注 | Web 路线图：插入有、渲染不齐 |
 | MIG-E-05 | TOC 块 / 自动目录 | partial | P1 | — | 与 Web 一致的 TOC 语法可渲染可更新 | 样张 | `packages/editor` |
 | MIG-E-06 | 图片查看器（点击放大） | todo | P1 | — | 点击图片弹层查看、缩放关闭 | 手工 | `image-viewer.ts` |
+| MIG-E-07 | YAML front matter 渲染 | done | P0 | — | 文首 `---`…`---` 为可编辑 metadata 块（对齐 Web yaml-block）；无闭合仍为 HR | `cargo test -p inimark front_matter`；手工 | 非 Obsidian 属性表单；源码映射粗粒度 |
 
 ---
 
