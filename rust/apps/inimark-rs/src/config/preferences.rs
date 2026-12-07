@@ -185,14 +185,6 @@ pub(crate) enum AutoSaveDelayUnit {
 }
 
 impl AutoSaveDelayUnit {
-    fn as_str(self) -> &'static str {
-        match self {
-            Self::Seconds => "s",
-            Self::Minutes => "min",
-            Self::Hours => "h",
-        }
-    }
-
     fn factor_ms(self) -> u64 {
         match self {
             Self::Seconds => 1_000,
