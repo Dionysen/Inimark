@@ -66,14 +66,16 @@ impl KnowledgeTab {
         }
     }
 
-    /// 左栏图标（无独立 Tag 资源时用 Asterisk 近似）。
-    fn icon(self) -> IconName {
+    /// 左栏图标；Tags 用价签 SVG（对齐 Web `tagsTabIcon`），其余用框架 IconName。
+    fn icon(self) -> Icon {
         match self {
-            Self::Files => IconName::Folder,
-            Self::Search => IconName::Search,
-            Self::Bookmarks => IconName::Star,
-            Self::Tags => IconName::Asterisk,
-            Self::Links => IconName::ExternalLink,
+            Self::Tags => Icon::default()
+                .path("icons/tag.svg")
+                .data(include_bytes!("../../assets/icons/tag.svg")),
+            Self::Files => Icon::new(IconName::Folder),
+            Self::Search => Icon::new(IconName::Search),
+            Self::Bookmarks => Icon::new(IconName::Star),
+            Self::Links => Icon::new(IconName::ExternalLink),
         }
     }
 }

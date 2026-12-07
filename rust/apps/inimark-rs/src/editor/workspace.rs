@@ -2230,7 +2230,7 @@ impl Editor {
         h_flex()
             .w_full()
             .items_center()
-            .justify_end()
+            .justify_center()
             .gap(px(2.0))
             .child(
                 Button::new("workspace-new-file")
@@ -2344,7 +2344,7 @@ impl Editor {
         h_flex()
             .w_full()
             .items_center()
-            .justify_end()
+            .justify_center()
             .gap(px(2.0))
             .child(star)
             .child(
