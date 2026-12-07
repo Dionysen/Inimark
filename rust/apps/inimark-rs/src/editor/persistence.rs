@@ -150,6 +150,8 @@ impl Editor {
         self.pending_close_after_save = false;
         self.close_dialog_restore_focus = None;
         self.sync_workspace_after_document_path_change(cx);
+        let markdown = self.serialized_document_text(cx);
+        self.note_own_disk_write(&markdown, cx);
         cx.notify();
     }
 

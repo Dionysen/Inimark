@@ -363,6 +363,95 @@ impl Editor {
         self.close_guard_installed = true;
     }
 
+    /// 渲染外部修改/删除横幅（编辑区顶部条）。
+    fn render_disk_banner(
+        &self,
+        theme: &rgpui::Theme,
+        i18n: &crate::i18n::I18nSnapshot,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        use super::active_file_sync::DiskBanner;
+
+        if matches!(self.disk_banner, DiskBanner::None) {
+            return None;
+        }
+
+        let d = &ThemeDimensions::DEFAULT;
+        let t = &ThemeTypography::DEFAULT;
+        let message = match &self.disk_banner {
+            DiskBanner::Modified { .. } => i18n.t("disk_banner_modified", &[]),
+            DiskBanner::Deleted => i18n.t("disk_banner_deleted", &[]),
+            DiskBanner::None => unreachable!(),
+        };
+
+        let actions = match &self.disk_banner {
+            DiskBanner::Modified { .. } => div()
+                .flex()
+                .items_center()
+                .gap(px(8.0))
+                .child(
+                    Button::new("disk-banner-keep")
+                        .label(i18n.t("disk_banner_keep", &[]))
+                        .secondary()
+                        .compact()
+                        .on_click(cx.listener(Self::on_disk_banner_keep)),
+                )
+                .child(
+                    Button::new("disk-banner-reload")
+                        .label(i18n.t("disk_banner_reload", &[]))
+                        .primary()
+                        .compact()
+                        .on_click(cx.listener(Self::on_disk_banner_reload)),
+                ),
+            DiskBanner::Deleted => div()
+                .flex()
+                .items_center()
+                .gap(px(8.0))
+                .child(
+                    Button::new("disk-banner-close")
+                        .label(i18n.t("disk_banner_close", &[]))
+                        .secondary()
+                        .compact()
+                        .on_click(cx.listener(Self::on_disk_banner_close)),
+                )
+                .child(
+                    Button::new("disk-banner-save-as")
+                        .label(i18n.t("disk_banner_save_as", &[]))
+                        .primary()
+                        .compact()
+                        .on_click(cx.listener(Self::on_disk_banner_save_as)),
+                ),
+            DiskBanner::None => unreachable!(),
+        };
+
+        Some(
+            div()
+                .id("disk-change-banner")
+                .w_full()
+                .flex_shrink_0()
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(px(12.0))
+                .px(px(d.editor_padding))
+                .py(px(8.0))
+                .bg(theme.popover)
+                .border_b(px(d.dialog_border_width))
+                .border_color(theme.border)
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w(px(0.0))
+                        .text_size(px(t.dialog_body_size))
+                        .font_weight(t.dialog_button_weight)
+                        .text_color(theme.foreground)
+                        .child(message),
+                )
+                .child(actions)
+                .into_any_element(),
+        )
+    }
+
     /// 应用挂起的焦点请求并聚焦对应块。
     fn apply_pending_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(entity_id) = self.pending_focus.take()
@@ -1278,6 +1367,7 @@ impl Render for Editor {
     /// 渲染编辑器窗口（含菜单栏、文档列、对话框与延迟同步）。
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.install_close_guard(cx, window);
+        self.install_window_activation_sync(window, cx);
         // 工作区搜索命中打开的文档：载入完成后定位到匹配（大文档要等分批载入结束）。
         self.apply_pending_reveal(cx);
         self.apply_pending_focus(window, cx);
@@ -1293,6 +1383,7 @@ impl Render for Editor {
         }
         self.sync_pending_save(window, cx);
         self.sync_pending_save_as(window, cx);
+        self.sync_pending_auto_save(window, cx);
         self.sync_pending_open_link(window, cx);
         self.sync_window_edited_state(window);
 
@@ -1792,7 +1883,20 @@ impl Render for Editor {
         } else {
             content_area
         };
-        let main_content = main_content.child(content_area);
+        // 编辑列：磁盘横幅在标题栏下、正文上（不含侧栏）。
+        let mut editor_column = div()
+            .id("editor-column")
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_w(px(0.0))
+            .min_h(px(0.0))
+            .h_full();
+        if let Some(banner) = self.render_disk_banner(&theme, &i18n, cx) {
+            editor_column = editor_column.child(banner);
+        }
+        let editor_column = editor_column.child(content_area);
+        let main_content = main_content.child(editor_column);
         let main_content = if let Some(outline_panel) =
             self.render_outline_sidebar(&theme, &i18n, workspace_width, cx)
         {

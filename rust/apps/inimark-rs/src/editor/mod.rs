@@ -130,6 +130,14 @@ pub struct Editor {
     file_path: Option<PathBuf>,
     /// 当前打开文件的外部变更检测（watch + 获焦复核）。
     active_file_sync: active_file_sync::ActiveFileSync,
+    /// 外部修改/删除时的顶部横幅。
+    disk_banner: active_file_sync::DiskBanner,
+    /// 自动保存延迟任务（每次编辑重置）。
+    auto_save_task: Option<Task<()>>,
+    /// 延迟到期后挂起，等渲染阶段带 Window 执行静默保存。
+    pending_auto_save: bool,
+    /// 窗口获焦时复核活动文件；Subscription 保活。
+    window_activation_subscription: Option<Subscription>,
     scroll_handle: ScrollHandle,
     last_scroll_viewport_size: Option<Size<Pixels>>,
     /// 上一帧文档树修订号，用于只在结构变化后刷新高度缓存。
@@ -422,6 +430,10 @@ impl Editor {
             document_dirty: false,
             file_path,
             active_file_sync: active_file_sync::ActiveFileSync::default(),
+            disk_banner: active_file_sync::DiskBanner::None,
+            auto_save_task: None,
+            pending_auto_save: false,
+            window_activation_subscription: None,
             scroll_handle: ScrollHandle::new(),
             last_scroll_viewport_size: None,
             prev_render_tree_revision: None,
@@ -498,6 +510,8 @@ impl Editor {
         editor.active_entity_id = editor.pending_focus;
         // 常规构造保留稳定快照初始化；大文档窗口先构造轻量占位符，成本很低。
         editor.refresh_stable_document_snapshot(cx);
+        // 有路径的即时载入在此绑定 watch；大文档延后载入在 replace 完成时再绑。
+        editor.sync_active_file_binding(cx);
         editor
     }
 

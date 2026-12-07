@@ -332,6 +332,8 @@ impl Editor {
         self.history_restore_in_progress = false;
         // 当前 Markdown 已直接保存为稳定快照，避免载入结束时又强制生成整篇映射。
         self.sync_workspace_after_document_path_change(cx);
+        // 路径就绪后绑定活动文件 watch；无路径则解绑并清横幅。
+        self.sync_active_file_binding(cx);
         cx.notify();
     }
 

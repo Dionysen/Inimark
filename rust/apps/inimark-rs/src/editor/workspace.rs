@@ -1484,13 +1484,19 @@ impl Editor {
         }
 
         if let Some(open) = self.file_path.clone() {
+            let mut path_changed = false;
             if open == from {
                 self.file_path = Some(dest.to_path_buf());
+                path_changed = true;
             } else if matches!(kind, WorkspaceCreateKind::Folder)
                 && open.starts_with(from)
                 && let Ok(suffix) = open.strip_prefix(from)
             {
                 self.file_path = Some(dest.join(suffix));
+                path_changed = true;
+            }
+            if path_changed {
+                self.sync_active_file_binding(cx);
             }
         }
 
@@ -1906,6 +1912,7 @@ impl Editor {
                 if deleting_open {
                     self.file_path = None;
                     self.document_dirty = false;
+                    self.sync_active_file_binding(cx);
                 }
                 self.workspace.selected = None;
                 let from_id = file_node_id(&path);

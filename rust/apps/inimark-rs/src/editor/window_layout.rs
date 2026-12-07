@@ -525,6 +525,8 @@ impl Editor {
     /// 标记文档为脏并排队到下一渲染帧刷新窗口标题与编辑状态。
     pub(super) fn mark_dirty(&mut self, cx: &mut Context<Self>) {
         self.last_document_edit = Some(Instant::now());
+        // 每次编辑都重置自动保存延迟（对齐 Web），不只在首次变脏时。
+        self.schedule_auto_save(cx);
         if !self.document_dirty {
             self.document_dirty = true;
             self.pending_window_edited = true;
