@@ -147,6 +147,32 @@ impl StartupOpenPreference {
     }
 }
 
+/// 笔记重命名 / 移动后，是否改写其它文件里的 `[[wikilinks]]`。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum LinkUpdateMode {
+    Ask,
+    Always,
+    Never,
+}
+
+impl LinkUpdateMode {
+    pub(crate) fn as_str(self) -> &'static str {
+        match self {
+            Self::Ask => "ask",
+            Self::Always => "always",
+            Self::Never => "never",
+        }
+    }
+
+    fn from_str(value: &str) -> Self {
+        match value {
+            "always" => Self::Always,
+            "never" => Self::Never,
+            _ => Self::Ask,
+        }
+    }
+}
+
 /// 粘贴剪贴板图片时应先存到何处。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ImagePasteBehavior {
@@ -220,6 +246,7 @@ pub(crate) struct AppPreferences {
     pub(crate) default_theme_id: String,
     pub(crate) table_headers_visible: bool,
     pub(crate) image_paste_behavior: ImagePasteBehavior,
+    pub(crate) link_update_on_move: LinkUpdateMode,
     pub(crate) export_include_toc: bool,
     pub(crate) export_theme: ExportThemeMode,
     pub(crate) keybindings: BTreeMap<String, Vec<String>>,
@@ -239,6 +266,7 @@ impl Default for AppPreferences {
             default_theme_id: FALLBACK_THEME_ID.into(),
             table_headers_visible: true,
             image_paste_behavior: ImagePasteBehavior::None,
+            link_update_on_move: LinkUpdateMode::Ask,
             export_include_toc: false,
             export_theme: ExportThemeMode::FollowEditor,
             keybindings: BTreeMap::new(),
@@ -431,6 +459,7 @@ struct StartupPreferencesFile {
 struct EditorPreferencesFile {
     table_headers_visible: bool,
     image_paste_behavior: String,
+    link_update_on_move: String,
 }
 
 /// 多行文本框内容 → 去尾部斜杠、去空行与重复项的镜像前缀列表。
@@ -503,6 +532,7 @@ impl From<&AppPreferences> for PreferencesFile {
             editor: EditorPreferencesFile {
                 table_headers_visible: value.table_headers_visible,
                 image_paste_behavior: value.image_paste_behavior.as_str().into(),
+                link_update_on_move: value.link_update_on_move.as_str().into(),
             },
             export: ExportPreferencesFile {
                 include_toc: value.export_include_toc,
@@ -725,6 +755,12 @@ fn app_preferences_from_toml_value(
         .and_then(|value| value.as_str())
         .map(ImagePasteBehavior::from_str)
         .unwrap_or(ImagePasteBehavior::None);
+    let link_update_on_move = value
+        .get("editor")
+        .and_then(|editor| editor.get("link_update_on_move"))
+        .and_then(|value| value.as_str())
+        .map(LinkUpdateMode::from_str)
+        .unwrap_or(LinkUpdateMode::Ask);
     let mut export_include_toc = value
         .get("export")
         .and_then(|export| export.get("include_toc"))
@@ -821,6 +857,7 @@ fn app_preferences_from_toml_value(
         default_theme_id,
         table_headers_visible,
         image_paste_behavior,
+        link_update_on_move,
         export_include_toc,
         export_theme,
         keybindings,
@@ -828,6 +865,21 @@ fn app_preferences_from_toml_value(
         custom_mirrors,
         use_mirrors,
     }
+}
+
+/// 读取「移动时更新链接」策略；读盘失败时回落 ask。
+pub(crate) fn link_update_on_move() -> LinkUpdateMode {
+    read_app_preferences()
+        .map(|preferences| preferences.link_update_on_move)
+        .unwrap_or(LinkUpdateMode::Ask)
+}
+
+/// 持久化「移动时更新链接」策略（ask 对话框勾选 always 时调用）。
+pub(crate) fn set_link_update_on_move(mode: LinkUpdateMode) -> anyhow::Result<()> {
+    update_app_preferences(|preferences| {
+        preferences.link_update_on_move = mode;
+    })?;
+    Ok(())
 }
 
 /// 按系统语言列表推断默认语言。
@@ -995,6 +1047,7 @@ pub(crate) fn save_preferences_from_window(
     startup_open: StartupOpenPreference,
     default_theme_id: &str,
     image_paste_behavior: ImagePasteBehavior,
+    link_update_on_move: LinkUpdateMode,
     export_include_toc: bool,
     export_theme: ExportThemeMode,
     keybindings: BTreeMap<String, Vec<String>>,
@@ -1007,6 +1060,7 @@ pub(crate) fn save_preferences_from_window(
         startup_open,
         default_theme_id,
         image_paste_behavior,
+        link_update_on_move,
         export_include_toc,
         export_theme,
         keybindings,
@@ -1023,6 +1077,7 @@ fn save_preferences_from_window_with_dirs(
     startup_open: StartupOpenPreference,
     default_theme_id: &str,
     image_paste_behavior: ImagePasteBehavior,
+    link_update_on_move: LinkUpdateMode,
     export_include_toc: bool,
     export_theme: ExportThemeMode,
     keybindings: BTreeMap<String, Vec<String>>,
@@ -1036,6 +1091,7 @@ fn save_preferences_from_window_with_dirs(
     preferences.startup_open = startup_open;
     preferences.default_theme_id = default_theme_id.into();
     preferences.image_paste_behavior = image_paste_behavior;
+    preferences.link_update_on_move = link_update_on_move;
     preferences.export_include_toc = export_include_toc;
     preferences.export_theme = export_theme;
     preferences.keybindings = normalize_shortcut_config(&keybindings);
@@ -1076,12 +1132,14 @@ pub(crate) struct PreferencesWindow {
     startup_open: StartupOpenPreference,
     selected_theme_id: String,
     image_paste_behavior: ImagePasteBehavior,
+    link_update_on_move: LinkUpdateMode,
     export_include_toc: bool,
     export_theme: ExportThemeMode,
     keybindings: BTreeMap<String, Vec<String>>,
     saved_startup_open: StartupOpenPreference,
     saved_theme_id: String,
     saved_image_paste_behavior: ImagePasteBehavior,
+    saved_link_update_on_move: LinkUpdateMode,
     saved_export_include_toc: bool,
     saved_export_theme: ExportThemeMode,
     saved_keybindings: BTreeMap<String, Vec<String>>,
@@ -1157,6 +1215,7 @@ impl PreferencesWindow {
         };
         let startup_open = preferences.startup_open;
         let image_paste_behavior = preferences.image_paste_behavior;
+        let link_update_on_move = preferences.link_update_on_move;
         let export_include_toc = preferences.export_include_toc;
         let export_theme = preferences.export_theme;
         let keybindings = preferences.keybindings;
@@ -1183,12 +1242,14 @@ impl PreferencesWindow {
             startup_open,
             selected_theme_id: selected_theme_id.clone(),
             image_paste_behavior,
+            link_update_on_move,
             export_include_toc,
             export_theme,
             keybindings: keybindings.clone(),
             saved_startup_open: startup_open,
             saved_theme_id: selected_theme_id,
             saved_image_paste_behavior: image_paste_behavior,
+            saved_link_update_on_move: link_update_on_move,
             saved_export_include_toc: export_include_toc,
             saved_export_theme: export_theme,
             saved_keybindings: keybindings,
@@ -1221,6 +1282,7 @@ impl PreferencesWindow {
         self.startup_open != self.saved_startup_open
             || self.selected_theme_id != self.saved_theme_id
             || self.image_paste_behavior != self.saved_image_paste_behavior
+            || self.link_update_on_move != self.saved_link_update_on_move
             || self.export_include_toc != self.saved_export_include_toc
             || self.export_theme != self.saved_export_theme
             || normalize_shortcut_config(&self.keybindings)
@@ -1383,6 +1445,7 @@ impl PreferencesWindow {
             self.startup_open,
             &self.selected_theme_id,
             self.image_paste_behavior,
+            self.link_update_on_move,
             self.export_include_toc,
             self.export_theme,
             self.keybindings.clone(),
@@ -1460,6 +1523,7 @@ impl PreferencesWindow {
         self.saved_startup_open = self.startup_open;
         self.saved_theme_id = self.selected_theme_id.clone();
         self.saved_image_paste_behavior = self.image_paste_behavior;
+        self.saved_link_update_on_move = self.link_update_on_move;
         self.saved_export_include_toc = self.export_include_toc;
         self.saved_export_theme = self.export_theme;
         self.saved_keybindings = normalize_shortcut_config(&self.keybindings);
@@ -1567,6 +1631,31 @@ impl PreferencesWindow {
                     });
                 }
             });
+        let link_options = [
+            LinkUpdateMode::Ask,
+            LinkUpdateMode::Always,
+            LinkUpdateMode::Never,
+        ];
+        let link_labels: Vec<SharedString> = link_options
+            .iter()
+            .map(|mode| SharedString::from(Self::link_update_mode_label(*mode, i18n)))
+            .collect();
+        let link_selected = link_options
+            .iter()
+            .position(|mode| *mode == self.link_update_on_move);
+        let link_entity = cx.entity();
+        let link_select = Select::new(link_labels)
+            .id("preferences-link-update-dropdown")
+            .selected(link_selected)
+            .w(px(280.0))
+            .on_change(move |ix, _, _, cx| {
+                if let Some(mode) = link_options.get(ix).copied() {
+                    link_entity.update(cx, |this, cx| {
+                        this.link_update_on_move = mode;
+                        cx.notify();
+                    });
+                }
+            });
         let page = div()
             .w_full()
             .flex()
@@ -1575,6 +1664,11 @@ impl PreferencesWindow {
             .child(Self::setting_row(
                 &i18n.t("pref_startup_label", &[]),
                 select,
+                theme,
+            ))
+            .child(Self::setting_row(
+                &i18n.t("pref_link_update_on_move", &[]),
+                link_select,
                 theme,
             ));
         #[cfg(target_os = "windows")]
@@ -1640,6 +1734,15 @@ impl PreferencesWindow {
             "preferences-page-theme",
             Self::setting_row(&i18n.t("pref_theme_local", &[]), select, theme),
         )
+    }
+
+    /// 返回「移动时更新链接」策略的显示文案。
+    fn link_update_mode_label(mode: LinkUpdateMode, i18n: &crate::i18n::I18nSnapshot) -> String {
+        match mode {
+            LinkUpdateMode::Ask => i18n.t("pref_link_update_ask", &[]),
+            LinkUpdateMode::Always => i18n.t("pref_link_update_always", &[]),
+            LinkUpdateMode::Never => i18n.t("pref_link_update_never", &[]),
+        }
     }
 
     /// 返回图片粘贴行为的显示文案。
@@ -2644,11 +2747,12 @@ pub(crate) fn open_preferences_window(cx: &mut App) -> WindowHandle<PreferencesW
 mod tests {
     use super::{
         AppPreferences, ConfigRecoveryReason, EditorSettings, ExportThemeMode, ImagePasteBehavior,
-        PREFERENCES_CACHE_HITS, PendingConfigRecovery, PreferencesRecovery, StartupOpenPreference,
-        StatusBarButton, StatusBarPreferences, content_checksum, hotkey_keys_from_values,
-        hotkey_values_from_keys, load_or_create_app_preferences_with_dirs_and_locales,
-        open_preferences_window_with_state, read_app_preferences_with_dirs,
-        save_app_preferences_with_dirs, save_preferences_from_window_with_dirs,
+        LinkUpdateMode, PREFERENCES_CACHE_HITS, PendingConfigRecovery, PreferencesRecovery,
+        StartupOpenPreference, StatusBarButton, StatusBarPreferences, content_checksum,
+        hotkey_keys_from_values, hotkey_values_from_keys,
+        load_or_create_app_preferences_with_dirs_and_locales, open_preferences_window_with_state,
+        read_app_preferences_with_dirs, save_app_preferences_with_dirs,
+        save_preferences_from_window_with_dirs,
     };
     use crate::components::ShortcutCommand;
     use crate::config::InimarkConfigDirs;
@@ -2952,6 +3056,7 @@ mod tests {
             StartupOpenPreference::NewFile,
             "inimark-light",
             ImagePasteBehavior::None,
+            LinkUpdateMode::Ask,
             false,
             ExportThemeMode::FollowEditor,
             std::collections::BTreeMap::new(),
@@ -3027,6 +3132,7 @@ mod tests {
             default_theme_id: "inimark-light".into(),
             table_headers_visible: false,
             image_paste_behavior: ImagePasteBehavior::CopyToAssetsFolder,
+            link_update_on_move: LinkUpdateMode::Always,
             export_include_toc: false,
             export_theme: ExportThemeMode::Dark,
             keybindings: BTreeMap::new(),
@@ -3057,6 +3163,10 @@ mod tests {
         );
         assert!(
             text.contains("image_paste_behavior = \"copy_to_assets_folder\""),
+            "text: {text}"
+        );
+        assert!(
+            text.contains("link_update_on_move = \"always\""),
             "text: {text}"
         );
         assert!(text.contains("include_toc = false"), "text: {text}");
@@ -3137,6 +3247,7 @@ mod tests {
             default_theme_id: "inimark".into(),
             table_headers_visible: true,
             image_paste_behavior: ImagePasteBehavior::None,
+            link_update_on_move: LinkUpdateMode::Ask,
             export_include_toc: true,
             export_theme: ExportThemeMode::FollowEditor,
             keybindings: BTreeMap::new(),
@@ -3151,6 +3262,7 @@ mod tests {
             StartupOpenPreference::LastOpenedFile,
             "inimark-light",
             ImagePasteBehavior::CopyToNamedAssetsFolder,
+            LinkUpdateMode::Always,
             false,
             ExportThemeMode::Dark,
             BTreeMap::from([("save_document".to_string(), vec!["ctrl-alt-s".to_string()])]),
@@ -3167,6 +3279,7 @@ mod tests {
             saved.image_paste_behavior,
             ImagePasteBehavior::CopyToNamedAssetsFolder
         );
+        assert_eq!(saved.link_update_on_move, LinkUpdateMode::Always);
         assert!(!saved.export_include_toc);
         assert_eq!(saved.export_theme, ExportThemeMode::Dark);
         assert_eq!(
@@ -3203,6 +3316,7 @@ mod tests {
             StartupOpenPreference::LastOpenedFile,
             "inimark-light",
             ImagePasteBehavior::None,
+            LinkUpdateMode::Ask,
             true,
             ExportThemeMode::FollowEditor,
             BTreeMap::new(),

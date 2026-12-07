@@ -10,11 +10,11 @@ use serde_json::{Map, Value};
 pub(crate) mod preferences;
 
 pub(crate) use preferences::{
-    ConfigRecoveryReason, EditorSettings, ExportThemeMode, ImagePasteBehavior,
+    ConfigRecoveryReason, EditorSettings, ExportThemeMode, ImagePasteBehavior, LinkUpdateMode,
     PendingConfigRecovery, StartupOpenPreference, apply_configured_language,
     apply_configured_theme, first_existing_recent_markdown_file, import_language_config_and_select,
-    import_theme_config_and_select, load_or_create_app_preferences, open_preferences_window,
-    read_app_preferences,
+    import_theme_config_and_select, link_update_on_move, load_or_create_app_preferences,
+    open_preferences_window, read_app_preferences, set_link_update_on_move,
 };
 
 /// 最近文件历史保留上限：菜单逐条列出，数量过多既占空间又难查找。

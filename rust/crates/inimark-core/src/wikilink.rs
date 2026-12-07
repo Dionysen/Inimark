@@ -295,6 +295,16 @@ impl LinkIndex {
         let path = normalize_slashes(relative_path);
         self.remove_outlinks(&path);
         self.backlinks.remove(&path);
+        let note_name = util::path_to_note_name(&path);
+        if self.by_name.get(&note_name).map(String::as_str) == Some(path.as_str()) {
+            self.by_name.remove(&note_name);
+        }
+        let file_name = util::file_name_of(&path).to_ascii_lowercase();
+        if self.by_file_name.get(&file_name).map(String::as_str) == Some(path.as_str()) {
+            self.by_file_name.remove(&file_name);
+        }
+        // 出链 map 里若曾有空记录也清掉。
+        self.outlinks.remove(&path);
     }
 
     /// 重命名 / 移动后同步索引里的路径（不改写其它文件的链接文本）。

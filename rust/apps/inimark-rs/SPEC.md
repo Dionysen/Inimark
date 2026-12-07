@@ -1,0 +1,42 @@
+---
+id: inimark-rs
+type: module-design
+status: draft
+title: inimark-rs 应用壳与编辑器
+parent: inimark-architecture
+depends-on:
+  - inimark-core
+---
+
+## Responsibility
+
+纯 Rust 桌面应用入口：rgpui 窗口与菜单、块式 Markdown 编辑（由 rumark 迁入）、把 `inimark-core` 接到侧栏与工作区、单文件导出（HTML/PDF/DOCX）、主题 / i18n / 配置、更新检查与平台集成。
+
+包名 `inimark`（二进制）；源码在 `rust/apps/inimark-rs`。
+
+## Boundary
+
+**允许依赖**
+
+- `inimark-core` — 库扫描、链接/标签索引、搜索、书签、会话；UI 不得再实现一套平行索引。
+- rgpui / rgpui-extra 及渲染相关 crate（ratex、mermaid-renderer、tree-sitter 等）— 仅本应用使用。
+
+**禁止**
+
+- 在 GUI 层持久化第二份链接/标签真相源。
+- 依赖 WebView、TypeScript 包或仓库根下 Tauri 应用代码。
+- 让 `inimark-core` 反向依赖本应用（分层由 architecture 约束）。
+
+## Known gaps
+
+- 壳层：双侧栏与标签左右分配未齐；部分设置分区（库管理 / 发布 / AI）待补。
+- 库面板：打开库、树内新建、F2 重命名、废纸篓删除、拖拽移动与 ask/always/never 改链已通；树剪贴板、多库与导航历史仍缺。
+- 双链编辑态：自动补全、悬停预览、嵌入卡片未做；图谱仅有取数入口，无画布。
+- 文档可靠性：自动保存延迟、外部修改横幅、保存冲突等与 Web 对齐项仍有缺口。
+- AI、完整静态站页面生成不在本模块内完成（见 architecture Known gaps）。
+
+## Decisions
+
+- 库条目删除优先系统废纸篓（`trash`），失败再永久删除；与 Web 永久删不同。
+- 拖拽/重命名同名冲突与拖入自身子树一律拒绝并提示，不自动加后缀。
+- 改链策略读 preferences `link_update_on_move`（默认 ask）；正文替换计划由 `inimark-core` 提供，IO/对话框留在本应用。

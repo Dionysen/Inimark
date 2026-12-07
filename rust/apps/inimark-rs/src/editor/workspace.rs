@@ -233,6 +233,35 @@ pub(super) struct WorkspaceInlineRename {
     finished: bool,
 }
 
+/// ask 模式下等待用户确认是否改链的挂起移动。
+struct PendingLinkUpdateMove {
+    from: PathBuf,
+    to: PathBuf,
+    kind: WorkspaceCreateKind,
+    open_after: bool,
+    plan: inimark_core::LinkRewritePlan,
+}
+
+/// 文件树内部拖拽载荷（同时也是拖影 Render）。
+#[derive(Clone)]
+struct WorkspaceEntryDrag {
+    path: PathBuf,
+    label: SharedString,
+}
+
+impl Render for WorkspaceEntryDrag {
+    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .px(px(10.0))
+            .py(px(4.0))
+            .rounded(px(6.0))
+            .bg(Hsla::from(rgba(0x111827cc)))
+            .text_color(Hsla::from(rgba(0xffffffff)))
+            .text_size(px(12.0))
+            .child(self.label.clone())
+    }
+}
+
 #[derive(Default)]
 pub(super) struct WorkspaceState {
     pub(super) is_open: bool,
@@ -262,6 +291,12 @@ pub(super) struct WorkspaceState {
     pub(super) resize_drag: Option<WorkspacePanelResizeDrag>,
     /// 文件树内联改名（新建笔记/文件夹后）。
     inline_rename: Option<WorkspaceInlineRename>,
+    /// 改链 ask 对话框挂起的移动（确认前尚未 `fs::rename`）。
+    pending_link_update: Option<PendingLinkUpdateMove>,
+    /// 删除确认挂起的路径。
+    pending_delete_path: Option<PathBuf>,
+    /// 文件树焦点（F2 / Delete 绑定在 `WorkspaceFileTree` 上下文）。
+    pub(super) file_tree_focus: Option<FocusHandle>,
 }
 
 #[cfg(test)]
@@ -633,6 +668,32 @@ impl Editor {
         self.toggle_workspace_drawer(window, cx);
     }
 
+    /// F2：重命名当前选中的库条目。
+    pub(crate) fn on_rename_workspace_entry_action(
+        &mut self,
+        _: &crate::components::RenameWorkspaceEntry,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.workspace.inline_rename.is_some() {
+            return;
+        }
+        self.rename_workspace_selection(window, cx);
+    }
+
+    /// Delete / Backspace：删除当前选中的库条目。
+    pub(crate) fn on_delete_workspace_entry_action(
+        &mut self,
+        _: &crate::components::DeleteWorkspaceEntry,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.workspace.inline_rename.is_some() {
+            return;
+        }
+        self.request_delete_workspace_selection(window, cx);
+    }
+
     /// 文档路径变化后同步工作区模型（打开时即时同步）。
     ///
     /// 文件树不在这里清空：交由 `sync_workspace_file_tree` 按根目录是否变化决定，
@@ -909,6 +970,9 @@ impl Editor {
         match kind {
             WorkspaceTreeKind::Directory(path) => {
                 self.workspace.selected = Some(WorkspaceSelection::Directory(path.clone()));
+                if let Some(focus) = self.workspace.file_tree_focus.as_ref() {
+                    window.focus(focus, cx);
+                }
                 // `remove` 返回 true 表示原本是展开态，即这次是折叠。
                 if !self.workspace.expanded.remove(&id) {
                     self.workspace.expanded.insert(id.clone());
@@ -931,6 +995,11 @@ impl Editor {
                 cx.notify();
             }
             WorkspaceTreeKind::MarkdownFile(path) => {
+                self.workspace.selected = Some(WorkspaceSelection::File(path.clone()));
+                // 先把焦点给树，便于紧接着按 F2；随后 open 会把焦点交回正文。
+                if let Some(focus) = self.workspace.file_tree_focus.as_ref() {
+                    window.focus(focus, cx);
+                }
                 self.open_workspace_file(path, window, cx);
                 cx.notify();
             }
@@ -1286,7 +1355,7 @@ impl Editor {
         self.workspace.inline_rename.is_some()
     }
 
-    fn commit_inline_rename(&mut self, window: Option<&mut Window>, cx: &mut Context<Self>) {
+    fn commit_inline_rename(&mut self, mut window: Option<&mut Window>, cx: &mut Context<Self>) {
         let Some(rename) = self.workspace.inline_rename.as_mut() else {
             return;
         };
@@ -1322,9 +1391,39 @@ impl Editor {
             return;
         };
         let dest = parent.join(&next_name);
-        if dest == path || dest.exists() {
+        if dest == path {
             self.workspace.inline_rename = None;
             self.open_after_rename_if_needed(settle_path, open_after, window, cx);
+            cx.notify();
+            return;
+        }
+        if dest.exists() {
+            self.workspace.inline_rename = None;
+            let i18n = cx.global::<crate::i18n::I18nManager>().snapshot();
+            let detail = i18n.t("workspace_rename_conflict", &[("name", next_name.as_str())]);
+            if let Some(window) = window {
+                self.show_workspace_create_failed_prompt(detail, window, cx);
+            } else {
+                self.defer_show_create_failed(detail, cx);
+            }
+            cx.notify();
+            return;
+        }
+
+        // 新建后的首次命名（open_after）：尚无他人链接，直接落盘即可。
+        // 通用 F2 改名：按 preferences 先处理改链（ask 时可能弹出对话框并 defer）。
+        if !open_after
+            && let Some(win) = window.as_deref_mut()
+            && self.begin_vault_move_with_link_policy(
+                path.clone(),
+                dest.clone(),
+                kind,
+                open_after,
+                win,
+                cx,
+            )
+        {
+            self.workspace.inline_rename = None;
             cx.notify();
             return;
         }
@@ -1341,33 +1440,584 @@ impl Editor {
             return;
         }
 
-        if matches!(kind, WorkspaceCreateKind::Note)
-            && let Some(vault) = self.knowledge.vault.as_ref()
-            && let (Some(from), Some(to)) = (vault.relative(&path), vault.relative(&dest))
+        self.finish_vault_path_move(&path, &dest, kind, open_after, window, cx);
+    }
+
+    /// 完成一次已落盘的路径移动：刷新索引/树/选中，并按需打开文件。
+    fn finish_vault_path_move(
+        &mut self,
+        from: &Path,
+        dest: &Path,
+        kind: WorkspaceCreateKind,
+        open_after: bool,
+        window: Option<&mut Window>,
+        cx: &mut Context<Self>,
+    ) {
+        let parent = dest
+            .parent()
+            .map(Path::to_path_buf)
+            .or_else(|| from.parent().map(Path::to_path_buf));
+
+        if let Some(vault) = self.knowledge.vault.as_ref()
+            && let (Some(from_rel), Some(to_rel)) = (vault.relative(from), vault.relative(dest))
         {
-            self.knowledge.rename_document(&from, &to);
+            match kind {
+                WorkspaceCreateKind::Note => self.knowledge.rename_document(&from_rel, &to_rel),
+                WorkspaceCreateKind::Folder => {
+                    if let Ok(pairs) =
+                        super::vault_entries::collect_rename_pairs(vault.root(), from, dest)
+                    {
+                        for pair in pairs {
+                            self.knowledge.rename_document(&pair.from, &pair.to);
+                        }
+                    }
+                }
+            }
         }
 
         if matches!(kind, WorkspaceCreateKind::Folder) {
-            let from_id = file_node_id(&path);
-            let to_id = file_node_id(&dest);
+            let from_id = file_node_id(from);
+            let to_id = file_node_id(dest);
             if self.workspace.expanded.remove(&from_id) {
                 self.workspace.expanded.insert(to_id);
             }
         }
 
-        self.workspace.inline_rename = None;
-        self.reload_directory_children(&parent);
-        match kind {
-            WorkspaceCreateKind::Note => {
-                self.workspace.selected = Some(WorkspaceSelection::File(dest.clone()));
-            }
-            WorkspaceCreateKind::Folder => {
-                self.workspace.selected = Some(WorkspaceSelection::Directory(dest.clone()));
+        if let Some(open) = self.file_path.clone() {
+            if open == from {
+                self.file_path = Some(dest.to_path_buf());
+            } else if matches!(kind, WorkspaceCreateKind::Folder)
+                && open.starts_with(from)
+                && let Ok(suffix) = open.strip_prefix(from)
+            {
+                self.file_path = Some(dest.join(suffix));
             }
         }
-        self.open_after_rename_if_needed(dest, open_after, window, cx);
+
+        self.workspace.inline_rename = None;
+        if let Some(parent) = parent.as_ref() {
+            self.workspace.expanded.insert(file_node_id(parent));
+            self.reload_directory_children(parent);
+            if let Some(grand) = from.parent().filter(|p| *p != parent.as_path()) {
+                self.reload_directory_children(grand);
+            }
+        }
+        match kind {
+            WorkspaceCreateKind::Note => {
+                self.workspace.selected = Some(WorkspaceSelection::File(dest.to_path_buf()));
+            }
+            WorkspaceCreateKind::Folder => {
+                self.workspace.selected = Some(WorkspaceSelection::Directory(dest.to_path_buf()));
+            }
+        }
+        self.open_after_rename_if_needed(dest.to_path_buf(), open_after, window, cx);
         cx.notify();
+    }
+
+    /// 按 linkUpdateOnMove 处理改链；返回 true 表示已弹出 ask 对话框、调用方应 defer `fs::rename`。
+    fn begin_vault_move_with_link_policy(
+        &mut self,
+        from: PathBuf,
+        to: PathBuf,
+        kind: WorkspaceCreateKind,
+        open_after: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        use crate::config::{LinkUpdateMode, link_update_on_move};
+
+        let Some(vault_root) = self.knowledge.root().map(Path::to_path_buf) else {
+            return false;
+        };
+        let pairs = super::vault_entries::collect_rename_pairs(&vault_root, &from, &to)
+            .unwrap_or_default();
+        let plan = super::vault_entries::plan_rewrites(self.knowledge.link_index(), &pairs);
+        match link_update_on_move() {
+            LinkUpdateMode::Never => false,
+            LinkUpdateMode::Always => {
+                self.apply_pending_link_rewrites(&vault_root, &plan);
+                false
+            }
+            LinkUpdateMode::Ask if plan.is_empty() => false,
+            LinkUpdateMode::Ask => {
+                self.workspace.pending_link_update = Some(PendingLinkUpdateMove {
+                    from,
+                    to,
+                    kind,
+                    open_after,
+                    plan,
+                });
+                self.open_link_update_dialog(window, cx);
+                true
+            }
+        }
+    }
+
+    fn apply_pending_link_rewrites(
+        &mut self,
+        vault_root: &Path,
+        plan: &inimark_core::LinkRewritePlan,
+    ) {
+        if plan.is_empty() {
+            return;
+        }
+        match super::vault_entries::apply_link_rewrite_plan(vault_root, plan) {
+            Ok((_, _, rewritten)) => {
+                for (relative, text) in rewritten {
+                    self.knowledge.reindex_document_text(&relative, &text);
+                }
+            }
+            Err(err) => {
+                self.knowledge.error = Some(format!("更新链接失败：{err}"));
+            }
+        }
+    }
+
+    fn open_link_update_dialog(&self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(pending) = self.workspace.pending_link_update.as_ref() else {
+            return;
+        };
+        let i18n = cx.global::<crate::i18n::I18nManager>().snapshot();
+        let title = i18n.t("dialog_link_update_title", &[]);
+        let links = pending.plan.links_count.to_string();
+        let files = pending.plan.files_count.to_string();
+        let message = i18n.t(
+            "dialog_link_update_message",
+            &[("links", links.as_str()), ("files", files.as_str())],
+        );
+        let update = i18n.t("dialog_link_update_confirm", &[]);
+        let skip = i18n.t("dialog_link_update_skip", &[]);
+        let always = i18n.t("dialog_link_update_always", &[]);
+        let width = crate::theme::ThemeDimensions::DEFAULT.dialog_width;
+        let gap = crate::theme::ThemeDimensions::DEFAULT.dialog_button_gap;
+        let editor = cx.entity();
+        window.open_dialog(cx, move |dialog, _, _| {
+            let message = message.clone();
+            let always_label = always.clone();
+            let update_editor = editor.clone();
+            let skip_editor = editor.clone();
+            let always_editor = editor.clone();
+            dialog
+                .width(px(width))
+                .title(title.clone())
+                .keyboard(false)
+                .overlay_closable(false)
+                .close_button(false)
+                .content(move |content, _, cx| {
+                    let theme = cx.theme().clone();
+                    let t = &crate::theme::ThemeTypography::DEFAULT;
+                    content.child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(10.0))
+                            .child(
+                                div()
+                                    .text_size(px(t.dialog_body_size))
+                                    .text_color(theme.foreground)
+                                    .child(message.clone()),
+                            )
+                            .child(
+                                Button::new("link-update-always")
+                                    .label(always_label.clone())
+                                    .secondary()
+                                    .on_click(Self::dialog_button_click(
+                                        always_editor.clone(),
+                                        Self::on_link_update_remember_always,
+                                    )),
+                            ),
+                    )
+                })
+                .footer(
+                    div()
+                        .flex()
+                        .justify_end()
+                        .gap(px(gap))
+                        .child(
+                            Button::new("link-update-skip")
+                                .label(skip.clone())
+                                .secondary()
+                                .on_click(Self::dialog_button_click(
+                                    skip_editor,
+                                    Self::on_link_update_skip,
+                                )),
+                        )
+                        .child(
+                            Button::new("link-update-confirm")
+                                .label(update.clone())
+                                .primary()
+                                .on_click(Self::dialog_button_click(
+                                    update_editor,
+                                    Self::on_link_update_confirm,
+                                )),
+                        ),
+                )
+        });
+    }
+
+    pub(crate) fn on_link_update_remember_always(
+        &mut self,
+        _: &ClickEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let _ = crate::config::set_link_update_on_move(crate::config::LinkUpdateMode::Always);
+        self.on_link_update_confirm(&ClickEvent::default(), window, cx);
+    }
+
+    pub(crate) fn on_link_update_confirm(
+        &mut self,
+        _: &ClickEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        window.close_dialog(cx);
+        let Some(pending) = self.workspace.pending_link_update.take() else {
+            return;
+        };
+        if let Some(root) = self.knowledge.root().map(Path::to_path_buf) {
+            self.apply_pending_link_rewrites(&root, &pending.plan);
+        }
+        self.commit_pending_vault_move(pending, window, cx);
+    }
+
+    pub(crate) fn on_link_update_skip(
+        &mut self,
+        _: &ClickEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        window.close_dialog(cx);
+        let Some(pending) = self.workspace.pending_link_update.take() else {
+            return;
+        };
+        self.commit_pending_vault_move(pending, window, cx);
+    }
+
+    fn commit_pending_vault_move(
+        &mut self,
+        pending: PendingLinkUpdateMove,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Err(err) = std::fs::rename(&pending.from, &pending.to) {
+            if let Some(parent) = pending.from.parent() {
+                self.reload_directory_children(parent);
+            }
+            self.show_workspace_create_failed_prompt(err.to_string(), window, cx);
+            cx.notify();
+            return;
+        }
+        self.finish_vault_path_move(
+            &pending.from,
+            &pending.to,
+            pending.kind,
+            pending.open_after,
+            Some(window),
+            cx,
+        );
+    }
+
+    /// 右键 / F2：对指定（或当前选中）文件或文件夹开始内联重命名。
+    pub(super) fn rename_workspace_selection(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.rename_workspace_path(None, window, cx);
+    }
+
+    pub(super) fn rename_workspace_path(
+        &mut self,
+        path: Option<PathBuf>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let selection = path
+            .map(|path| {
+                if path.is_dir() {
+                    WorkspaceSelection::Directory(path)
+                } else {
+                    WorkspaceSelection::File(path)
+                }
+            })
+            .or_else(|| self.workspace.selected.clone());
+        let Some(selection) = selection else {
+            return;
+        };
+        let (path, kind) = match selection {
+            WorkspaceSelection::File(path) => (path, WorkspaceCreateKind::Note),
+            WorkspaceSelection::Directory(path) => (path, WorkspaceCreateKind::Folder),
+            WorkspaceSelection::Outline(_) => return,
+        };
+        self.workspace.selected = Some(match kind {
+            WorkspaceCreateKind::Note => WorkspaceSelection::File(path.clone()),
+            WorkspaceCreateKind::Folder => WorkspaceSelection::Directory(path.clone()),
+        });
+        if self.workspace.inline_rename.is_some() {
+            self.commit_inline_rename(Some(window), cx);
+        }
+        self.begin_inline_rename(path, kind, window, cx);
+        if let Some(rename) = self.workspace.inline_rename.as_mut() {
+            rename.open_after = false;
+        }
+        cx.notify();
+    }
+
+    /// Delete：确认后删除指定（或当前选中）项（优先废纸篓）。
+    pub(super) fn request_delete_workspace_selection(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.request_delete_workspace_path(None, window, cx);
+    }
+
+    pub(super) fn request_delete_workspace_path(
+        &mut self,
+        path: Option<PathBuf>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let path = path.or_else(|| match self.workspace.selected.clone() {
+            Some(WorkspaceSelection::File(path) | WorkspaceSelection::Directory(path)) => {
+                Some(path)
+            }
+            _ => None,
+        });
+        let Some(path) = path else {
+            return;
+        };
+        self.workspace.selected = Some(if path.is_dir() {
+            WorkspaceSelection::Directory(path.clone())
+        } else {
+            WorkspaceSelection::File(path.clone())
+        });
+        self.workspace.pending_delete_path = Some(path);
+        self.open_delete_workspace_dialog(window, cx);
+    }
+
+    fn open_delete_workspace_dialog(&self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(path) = self.workspace.pending_delete_path.as_ref() else {
+            return;
+        };
+        let i18n = cx.global::<crate::i18n::I18nManager>().snapshot();
+        let name = file_label(path);
+        let title = i18n.t("dialog_delete_title", &[]);
+        let message = i18n.t("dialog_delete_message", &[("name", name.as_str())]);
+        let cancel = i18n.t("dialog_delete_cancel", &[]);
+        let confirm = i18n.t("dialog_delete_confirm", &[]);
+        let width = crate::theme::ThemeDimensions::DEFAULT.dialog_width;
+        let gap = crate::theme::ThemeDimensions::DEFAULT.dialog_button_gap;
+        let editor = cx.entity();
+        window.open_dialog(cx, move |dialog, _, _| {
+            let message = message.clone();
+            let cancel_editor = editor.clone();
+            let confirm_editor = editor.clone();
+            dialog
+                .width(px(width))
+                .title(title.clone())
+                .keyboard(false)
+                .overlay_closable(false)
+                .close_button(false)
+                .content(move |content, _, cx| {
+                    let theme = cx.theme().clone();
+                    let t = &crate::theme::ThemeTypography::DEFAULT;
+                    content.child(
+                        div()
+                            .text_size(px(t.dialog_body_size))
+                            .text_color(theme.foreground)
+                            .child(message.clone()),
+                    )
+                })
+                .footer(
+                    div()
+                        .flex()
+                        .justify_end()
+                        .gap(px(gap))
+                        .child(
+                            Button::new("workspace-delete-cancel")
+                                .label(cancel.clone())
+                                .secondary()
+                                .on_click(Self::dialog_button_click(
+                                    cancel_editor,
+                                    Self::on_cancel_workspace_delete,
+                                )),
+                        )
+                        .child(
+                            Button::new("workspace-delete-confirm")
+                                .label(confirm.clone())
+                                .danger()
+                                .on_click(Self::dialog_button_click(
+                                    confirm_editor,
+                                    Self::on_confirm_workspace_delete,
+                                )),
+                        ),
+                )
+        });
+    }
+
+    pub(crate) fn on_cancel_workspace_delete(
+        &mut self,
+        _: &ClickEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        window.close_dialog(cx);
+        self.workspace.pending_delete_path = None;
+        cx.notify();
+    }
+
+    pub(crate) fn on_confirm_workspace_delete(
+        &mut self,
+        _: &ClickEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        window.close_dialog(cx);
+        let Some(path) = self.workspace.pending_delete_path.take() else {
+            return;
+        };
+
+        let was_dir = path.is_dir();
+        let open_path = self.file_path.clone();
+        let deleting_open = open_path
+            .as_ref()
+            .is_some_and(|open| open == &path || (was_dir && open.starts_with(&path)));
+
+        // 脏缓冲且正是被删文件（或落在被删目录下）：先保存；失败则中止。
+        if self.document_dirty && deleting_open {
+            let Some(open) = open_path.as_ref() else {
+                return;
+            };
+            if !self.save_to_existing_path(open, window, cx) {
+                return;
+            }
+        }
+
+        // 删除前收集索引清理名单（删后无法再扫目录）。
+        let victims = self.collect_delete_index_victims(&path, was_dir);
+        let parent = path.parent().map(Path::to_path_buf);
+        match super::vault_entries::delete_path(&path) {
+            Ok(_) => {
+                for rel in victims {
+                    self.knowledge.remove_document(&rel);
+                }
+                if deleting_open {
+                    self.file_path = None;
+                    self.document_dirty = false;
+                }
+                self.workspace.selected = None;
+                let from_id = file_node_id(&path);
+                self.workspace.expanded.remove(&from_id);
+                if let Some(parent) = parent {
+                    self.reload_directory_children(&parent);
+                }
+            }
+            Err(err) => {
+                self.show_workspace_create_failed_prompt(err.to_string(), window, cx);
+            }
+        }
+        cx.notify();
+    }
+
+    /// 把 `source` 拖进 `dest_dir`（同名冲突 / 自树非法则拒绝并提示）。
+    pub(super) fn move_workspace_entry_into(
+        &mut self,
+        source: PathBuf,
+        dest_dir: PathBuf,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.workspace.inline_rename.is_some() {
+            return;
+        }
+        let Some(name) = source.file_name().map(|n| n.to_os_string()) else {
+            return;
+        };
+        let dest = dest_dir.join(&name);
+        if dest == source {
+            return;
+        }
+        if source
+            .parent()
+            .is_some_and(|parent| parent == dest_dir.as_path())
+        {
+            return;
+        }
+        if super::vault_entries::is_invalid_move_target(&source, &dest_dir) {
+            let i18n = cx.global::<crate::i18n::I18nManager>().snapshot();
+            self.show_workspace_create_failed_prompt(
+                i18n.t("workspace_move_into_self", &[]),
+                window,
+                cx,
+            );
+            return;
+        }
+        if dest.exists() {
+            let i18n = cx.global::<crate::i18n::I18nManager>().snapshot();
+            let detail = i18n.t(
+                "workspace_rename_conflict",
+                &[("name", &name.to_string_lossy())],
+            );
+            self.show_workspace_create_failed_prompt(detail, window, cx);
+            return;
+        }
+
+        let kind = if source.is_dir() {
+            WorkspaceCreateKind::Folder
+        } else {
+            WorkspaceCreateKind::Note
+        };
+
+        if self.begin_vault_move_with_link_policy(
+            source.clone(),
+            dest.clone(),
+            kind,
+            false,
+            window,
+            cx,
+        ) {
+            return;
+        }
+
+        if let Err(err) = std::fs::rename(&source, &dest) {
+            self.show_workspace_create_failed_prompt(err.to_string(), window, cx);
+            cx.notify();
+            return;
+        }
+
+        self.finish_vault_path_move(&source, &dest, kind, false, Some(window), cx);
+    }
+
+    /// 删除前收集需要从知识索引抹掉的相对路径。
+    fn collect_delete_index_victims(&self, path: &Path, was_dir: bool) -> Vec<String> {
+        let Some(vault) = self.knowledge.vault.as_ref() else {
+            return Vec::new();
+        };
+        let Some(rel) = vault.relative(path) else {
+            return Vec::new();
+        };
+        if !was_dir {
+            return vec![rel];
+        }
+        let prefix = format!("{rel}/");
+        let mut victims: Vec<String> = self
+            .knowledge
+            .link_index()
+            .by_name
+            .values()
+            .filter(|p| *p == &rel || p.starts_with(&prefix))
+            .cloned()
+            .collect();
+        for file in vault.files() {
+            if (file.path == rel || file.path.starts_with(&prefix))
+                && !victims.iter().any(|p| p == &file.path)
+            {
+                victims.push(file.path.clone());
+            }
+        }
+        victims
     }
 
     fn open_after_rename_if_needed(
@@ -1820,6 +2470,7 @@ impl Editor {
                 })
                 .collect::<Vec<_>>();
 
+        let focus = self.workspace.file_tree_focus.clone();
         let panel = div()
             .w_full()
             .flex_1()
@@ -1828,6 +2479,9 @@ impl Editor {
             .flex_col()
             .px(px(8.0))
             .py(px(10.0))
+            .when_some(focus, |el, handle| {
+                el.key_context("WorkspaceFileTree").track_focus(&handle)
+            })
             .child(
                 div()
                     .id("workspace-file-list")
@@ -2077,9 +2731,21 @@ fn render_workspace_file_row(
     let node_id = row.node.id.clone();
     let kind = row.node.kind.clone();
     let label = row.node.label.clone();
+    let drag_label = SharedString::from(label.clone());
     let folder_path = match &row.node.kind {
         WorkspaceTreeKind::Directory(path) => Some(path.clone()),
         _ => None,
+    };
+    let entry_path = match &row.node.kind {
+        WorkspaceTreeKind::MarkdownFile(path) | WorkspaceTreeKind::Directory(path) => {
+            Some(path.clone())
+        }
+        WorkspaceTreeKind::Heading { .. } => None,
+    };
+    let drop_dest_dir = match &row.node.kind {
+        WorkspaceTreeKind::Directory(path) => Some(path.clone()),
+        WorkspaceTreeKind::MarkdownFile(path) => path.parent().map(Path::to_path_buf),
+        WorkspaceTreeKind::Heading { .. } => None,
     };
     let row_bg = if selected {
         theme.border
@@ -2087,11 +2753,15 @@ fn render_workspace_file_row(
         theme.popover
     };
     let hover_bg = theme.border;
+    let drop_bg = theme.accent;
     let row_depth = row.depth;
     let editor = cx.entity();
     let i18n = cx.global::<crate::i18n::I18nManager>().snapshot();
     let add_file_label = i18n.t("workspace_ctx_add_file", &[]);
     let add_folder_label = i18n.t("workspace_ctx_add_folder", &[]);
+    let rename_label = i18n.t("workspace_ctx_rename", &[]);
+    let delete_label = i18n.t("workspace_ctx_delete", &[]);
+    let renaming = rename_input.is_some();
 
     let label_el: AnyElement = if let Some(input) = rename_input {
         div()
@@ -2116,7 +2786,7 @@ fn render_workspace_file_row(
             .into_any_element()
     };
 
-    let row_el = div()
+    let mut row_el = div()
         .id(("ws-file-row", ix))
         .debug_selector(move || format!("ws-tree-row-{ix}"))
         .h(px(WORKSPACE_ROW_HEIGHT))
@@ -2161,33 +2831,86 @@ fn render_workspace_file_row(
                 .child(label_el),
         );
 
-    if let Some(folder_path) = folder_path {
-        row_el
-            .context_menu(move |menu, _window, _cx| {
-                let editor = editor.clone();
-                let folder_for_file = folder_path.clone();
-                let folder_for_folder = folder_path.clone();
-                menu.item(PopupMenuItem::new(add_file_label.clone()).on_click({
-                    let editor = editor.clone();
-                    move |_, window, cx| {
-                        editor.update(cx, |this, cx| {
-                            this.create_workspace_note(folder_for_file.clone(), window, cx);
-                        });
-                    }
-                }))
-                .item(PopupMenuItem::new(add_folder_label.clone()).on_click({
-                    let editor = editor.clone();
-                    move |_, window, cx| {
-                        editor.update(cx, |this, cx| {
-                            this.create_workspace_folder(folder_for_folder.clone(), window, cx);
-                        });
-                    }
-                }))
-            })
-            .into_any_element()
-    } else {
-        row_el.into_any_element()
+    if !renaming {
+        if let Some(entry_path) = entry_path.clone() {
+            let payload = WorkspaceEntryDrag {
+                path: entry_path,
+                label: drag_label,
+            };
+            row_el = row_el.on_drag(payload, |data, _pos, _window, cx| cx.new(|_| data.clone()));
+        }
+        if let Some(dest_dir) = drop_dest_dir.clone() {
+            let editor_for_drop = editor.clone();
+            row_el = row_el
+                .can_drop(|dragged, _window, _cx| dragged.is::<WorkspaceEntryDrag>())
+                .drag_over::<WorkspaceEntryDrag>(move |style, _, _, _| style.bg(drop_bg))
+                .on_drop(move |dragged: &WorkspaceEntryDrag, window, cx| {
+                    let source = dragged.path.clone();
+                    let dest_dir = dest_dir.clone();
+                    editor_for_drop.update(cx, |this, cx| {
+                        this.move_workspace_entry_into(source, dest_dir, window, cx);
+                    });
+                });
+        }
     }
+
+    if entry_path.is_none() && folder_path.is_none() {
+        return row_el.into_any_element();
+    }
+
+    row_el
+        .context_menu(move |menu, _window, _cx| {
+            let editor = editor.clone();
+            let mut menu = menu;
+            if let Some(folder_path) = folder_path.clone() {
+                let folder_for_file = folder_path.clone();
+                let folder_for_folder = folder_path;
+                menu = menu
+                    .item(PopupMenuItem::new(add_file_label.clone()).on_click({
+                        let editor = editor.clone();
+                        move |_, window, cx| {
+                            editor.update(cx, |this, cx| {
+                                this.create_workspace_note(folder_for_file.clone(), window, cx);
+                            });
+                        }
+                    }))
+                    .item(PopupMenuItem::new(add_folder_label.clone()).on_click({
+                        let editor = editor.clone();
+                        move |_, window, cx| {
+                            editor.update(cx, |this, cx| {
+                                this.create_workspace_folder(folder_for_folder.clone(), window, cx);
+                            });
+                        }
+                    }));
+            }
+            if let Some(entry_path) = entry_path.clone() {
+                let rename_path = entry_path.clone();
+                let delete_path = entry_path;
+                menu = menu
+                    .item(PopupMenuItem::new(rename_label.clone()).on_click({
+                        let editor = editor.clone();
+                        move |_, window, cx| {
+                            editor.update(cx, |this, cx| {
+                                this.rename_workspace_path(Some(rename_path.clone()), window, cx);
+                            });
+                        }
+                    }))
+                    .item(PopupMenuItem::new(delete_label.clone()).on_click({
+                        let editor = editor.clone();
+                        move |_, window, cx| {
+                            editor.update(cx, |this, cx| {
+                                this.request_delete_workspace_path(
+                                    Some(delete_path.clone()),
+                                    window,
+                                    cx,
+                                );
+                            });
+                        }
+                    }));
+            }
+            menu
+        })
+        .into_any_element()
 }
 
 /// 判断路径是否为 Markdown 文件（`md` 后缀）。

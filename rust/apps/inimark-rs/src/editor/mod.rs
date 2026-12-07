@@ -50,6 +50,7 @@ mod status_bar;
 mod table_edit;
 mod titlebar_menu;
 mod update;
+mod vault_entries;
 /// 测试用：统计右键弹出菜单的构造次数，用于回归“单次右键只弹一层菜单”。
 #[cfg(test)]
 pub(crate) static MENU_BUILD_COUNT: std::sync::atomic::AtomicUsize =
@@ -434,7 +435,11 @@ impl Editor {
             show_drop_replace_dialog: false,
             pending_drop_replace_after_save: false,
             drop_replace_restore_focus: None,
-            workspace: WorkspaceState::default(),
+            workspace: {
+                let mut workspace = WorkspaceState::default();
+                workspace.file_tree_focus = Some(cx.focus_handle());
+                workspace
+            },
             knowledge: knowledge::KnowledgeState::default(),
             outline_tree_state: outline_tree_state.clone(),
             pending_reveal: None,

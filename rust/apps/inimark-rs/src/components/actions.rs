@@ -70,6 +70,8 @@ actions!(
         DismissTransientUi,
         ToggleViewMode,
         ToggleWorkspace,
+        RenameWorkspaceEntry,
+        DeleteWorkspaceEntry,
         InsertLink,
         InsertImage,
         InsertTable,
@@ -1146,6 +1148,12 @@ pub(crate) fn resolved_keybindings(config: &BTreeMap<String, Vec<String>>) -> Ve
 /// 安装快捷键绑定。
 pub(crate) fn install_keybindings(cx: &mut App, config: &BTreeMap<String, Vec<String>>) {
     cx.bind_keys(resolved_keybindings(config));
+    // 文件树专用：不进可配置快捷键表，避免与块编辑 Delete 冲突。
+    cx.bind_keys([
+        KeyBinding::new("f2", RenameWorkspaceEntry, Some("WorkspaceFileTree")),
+        KeyBinding::new("delete", DeleteWorkspaceEntry, Some("WorkspaceFileTree")),
+        KeyBinding::new("backspace", DeleteWorkspaceEntry, Some("WorkspaceFileTree")),
+    ]);
 }
 
 /// 注册块编辑器的按键绑定。

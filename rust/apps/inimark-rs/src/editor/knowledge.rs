@@ -191,6 +191,26 @@ impl KnowledgeState {
         self.bookmarks.rename(from, to);
     }
 
+    /// 文件删除后清掉索引、会话与书签痕迹。
+    pub(super) fn remove_document(&mut self, relative: &str) {
+        self.links.remove_file(relative);
+        self.tags.remove_file(relative);
+        self.bookmarks.remove(relative);
+        self.session.forget_file(relative);
+        self.persist_session();
+        self.persist_bookmarks();
+    }
+
+    /// 只读访问链接索引（改链计划用）。
+    pub(super) fn link_index(&self) -> &LinkIndex {
+        &self.links
+    }
+
+    /// 按正文刷新某文件的出链（改链写回后调用）。
+    pub(super) fn reindex_document_text(&mut self, relative: &str, text: &str) {
+        self.index_document(relative, text);
+    }
+
     /// 记下当前打开的笔记（写入会话）。
     pub(super) fn note_opened(&mut self, relative: &str) {
         self.session.open(relative);

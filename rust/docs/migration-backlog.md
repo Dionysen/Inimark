@@ -106,12 +106,12 @@ cargo check -p inimark --no-default-features
 | MIG-V-02 | 多库列表切换与移除 | todo | P0 | MIG-V-01 | 库列表持久化；切换后会话隔离 | 手工两库 | Libraries 设置 |
 | MIG-V-03 | 文件树过滤与排序 | partial | P0 | — | 只列 md/txt；跳过 `.` 与忽略目录；名称排序 | core vault 测试 + UI | |
 | MIG-V-04 | 新建笔记 / 文件夹 | done | P0 | MIG-V-01 | Files 工具栏+文件夹右键；默认名+树内联改名；笔记改名后打开 | 单元：唯一名/目标目录/库根约束；手工 | Web `sidebar.ts`；Esc 保留默认名 |
-| MIG-V-05 | 重命名（F2）+ 索引同步 | todo | P0 | MIG-V-01 | 调 `KnowledgeState::rename_document`；书签/会话路径更新 | core rename 测试 + UI | 入口已预留 `rename_document` |
-| MIG-V-06 | 删除（确认） | todo | P0 | MIG-V-01 | 确认框；索引与书签清理 | 手工 | |
-| MIG-V-07 | 拖拽移动文件/文件夹 | todo | P0 | MIG-V-05 | 移动后相对路径与双链策略一致 | 手工 | |
+| MIG-V-05 | 重命名（F2）+ 索引同步 | done | P0 | MIG-V-01 | 调 `KnowledgeState::rename_document`；书签/会话路径更新 | core rename 测试 + UI | 右键 / F2；重名冲突拒绝 |
+| MIG-V-06 | 删除（确认） | done | P0 | MIG-V-01 | 确认框；索引与书签清理 | 手工 | 优先系统废纸篓，失败回落永久删 |
+| MIG-V-07 | 拖拽移动文件/文件夹 | done | P0 | MIG-V-05 | 移动后相对路径与双链策略一致 | 手工 | 自树/重名拒绝；不自动加后缀 |
 | MIG-V-08 | 树剪贴板 Ctrl+X/C/V | todo | P1 | MIG-V-07 | 树聚焦时剪贴板作用于文件 | 手工 | |
 | MIG-V-09 | 定位当前文件 | partial | P0 | — | 打开文件后树揭示并展开父级 | 手工 | |
-| MIG-V-10 | 改链策略 ask/always/never | todo | P0 | MIG-V-05 | 重命名时按策略改写其它文件 `[[…]]` | 集成测试改链 | Web Editor「移动时更新链接」 |
+| MIG-V-10 | 改链策略 ask/always/never | done | P0 | MIG-V-05 | 重命名时按策略改写其它文件 `[[…]]` | core `link_rewrite` + UI ask 框 | 默认 ask；「以后总是更新」持久化 |
 | MIG-V-11 | 快速打开（模糊文件名） | partial | P0 | — | 快捷键弹出；近期 + 模糊；回车打开 | core `quick_open` + UI | `quick-open/` |
 | MIG-V-12 | 导航历史后退/前进 | todo | P0 | MIG-V-01 | 标题栏按钮在打开过的笔记间移动 | 手工 | `navigation-history.ts` |
 | MIG-V-13 | 会话完整恢复 | partial | P0 | MIG-V-01 | 恢复当前文件、滚动/光标、源码模式、展开目录 | 重启应用 | `.inimark/session.json`；现只部分字段 |
@@ -266,9 +266,9 @@ cargo check -p inimark --no-default-features
 
 按「可测可交付、解锁面最大」排序：
 
-1. **MIG-V-05 / V-06** 重命名（F2，复用内联改名）·删除（重命名接改链 **MIG-V-10**）  
-2. **MIG-F-02 / F-03** 自动保存 + 外部修改横幅  
-3. **MIG-K-04 / K-06** `[[` 补全 + 正文点击跳转  
+1. **MIG-F-02 / F-03** 自动保存 + 外部修改横幅  
+2. **MIG-K-04 / K-06** `[[` 补全 + 正文点击跳转  
+3. **MIG-V-08** 树剪贴板（下一档库面板）  
 4. **MIG-R-02** 图谱画布最小可用（先局部视图 + 点击打开）  
 5. **MIG-U-02** 双侧栏（为图谱/AI 留位）  
 

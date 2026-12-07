@@ -188,6 +188,24 @@ impl VaultSession {
         }
     }
 
+    /// 文件删除后清掉会话里指向它的所有记录。
+    pub fn forget_file(&mut self, relative_path: &str) {
+        let path = normalize_slashes(relative_path);
+        if self.active_file.as_deref() == Some(path.as_str()) {
+            self.active_file = None;
+        }
+        self.views.remove(&path);
+        self.recent_files.retain(|item| item != &path);
+        self.history.retain(|item| item != &path);
+        if let Some(index) = self.history_index {
+            if self.history.is_empty() {
+                self.history_index = None;
+            } else {
+                self.history_index = Some(index.min(self.history.len() - 1));
+            }
+        }
+    }
+
     /// 丢掉指向已不存在文件的记录。
     pub fn prune_missing(&mut self, vault: &Vault) -> usize {
         let mut removed = 0usize;

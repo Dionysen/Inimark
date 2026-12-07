@@ -5,6 +5,7 @@
 //!
 //! - [`vault`]：库（vault）目录扫描与文件清单，只列可编辑笔记，统一跳过构建/依赖目录。
 //! - [`wikilink`]：Obsidian 风格 `[[…]]` / `![[…]]` 解析、链接索引与出链/回链。
+//! - [`link_rewrite`]：重命名/移动后改写其它笔记正文里的双链（纯函数，无 IO）。
 //! - [`tag`]：行内 `#tag` 与 front matter `tags:` 标签抽取与库级标签索引。
 //! - [`graph`]：由链接索引派生图谱（节点/边/局部子图）与颜色分组查询。
 //! - [`search`]：库内按文件名 / 内容子串搜索，附带命中行预览。
@@ -17,6 +18,7 @@
 pub mod bookmark;
 pub mod frontmatter;
 pub mod graph;
+pub mod link_rewrite;
 pub mod search;
 pub mod session;
 pub mod tag;
@@ -26,6 +28,9 @@ pub mod wikilink;
 
 pub use bookmark::{Bookmark, BookmarkGroup, BookmarkStore};
 pub use graph::{ColorGroup, ColorGroupMatch, Graph, GraphEdge, GraphNode, GraphQuery};
+pub use link_rewrite::{
+    LinkRewritePlan, PathRename, plan_wiki_link_rewrites, rewrite_wiki_link_targets,
+};
 pub use search::{SearchHit, SearchOptions, SearchResult};
 pub use session::VaultSession;
 pub use tag::{TagEntry, TagIndex};
