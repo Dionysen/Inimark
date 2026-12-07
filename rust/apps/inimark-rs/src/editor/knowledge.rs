@@ -423,7 +423,7 @@ impl Editor {
         }
     }
 
-    /// 渲染侧栏图标 Tab 条 + 右侧齿轮（打开偏好设置）。
+    /// 渲染侧栏图标 Tab 条 + 右侧收起按钮（齿轮已迁至底部库坞）。
     pub(super) fn render_knowledge_tabs(
         &self,
         theme: &Theme,
@@ -454,23 +454,23 @@ impl Editor {
             )
         });
 
-        let gear_label = i18n.t("workspace_sidebar_settings", &[]);
-        let gear = Button::new("knowledge-sidebar-settings")
-            .icon(IconName::Settings)
+        let collapse_label = i18n.t("workspace_collapse_sidebar", &[]);
+        let collapse = Button::new("knowledge-sidebar-collapse")
+            .icon(IconName::PanelLeftClose)
             .ghost()
             .compact()
-            .tooltip(gear_label.clone())
-            .aria_label(gear_label)
-            .on_click(|_, _, cx| {
-                crate::config::preferences::open_preferences_window(cx);
-            });
+            .tooltip(collapse_label.clone())
+            .aria_label(collapse_label)
+            .on_click(cx.listener(|this, _, window, cx| {
+                this.toggle_workspace_drawer(window, cx);
+            }));
 
         h_flex()
             .w_full()
             .items_center()
             .gap(px(2.0))
             .child(h_flex().flex_1().items_center().gap(px(2.0)).children(tabs))
-            .child(gear)
+            .child(collapse)
             .into_any_element()
     }
 

@@ -699,6 +699,7 @@ impl Editor {
             self.sync_workspace_models(cx);
             window.activate_window();
         }
+        let _ = crate::config::record_sidebar_open(self.workspace.is_open);
         cx.notify();
     }
 
@@ -773,6 +774,20 @@ impl Editor {
         file_path.parent().map(Path::to_path_buf)
     }
 
+    /// 取消钉住库并清空文件树 / 搜索视图（知识层由调用方重置）。
+    pub(super) fn clear_pinned_vault_workspace(&mut self, cx: &mut Context<Self>) {
+        self.workspace.vault_root_pinned = false;
+        self.workspace.root = None;
+        self.workspace.file_tree = None;
+        self.workspace.file_error = None;
+        self.workspace.file_tree_truncated = false;
+        self.workspace.selected = None;
+        self.workspace.expanded.clear();
+        if self.workspace.search.is_some() {
+            self.close_workspace_search(cx);
+        }
+    }
+
     /// 把目录打开为库：钉住根、打开左侧工作区、刷新索引；不改动正文。
     pub(crate) fn open_vault_folder(
         &mut self,
@@ -811,7 +826,7 @@ impl Editor {
         if let Some(detail) = self.knowledge.error.clone() {
             self.show_open_vault_failed_prompt(detail, window, cx);
         }
-        let _ = crate::config::record_last_vault(&root);
+        let _ = crate::config::upsert_library(&root);
         window.activate_window();
         cx.notify();
     }
@@ -2422,7 +2437,7 @@ impl Editor {
                 }
             }
         };
-        // 侧栏顶部是图标 Tab + 齿轮；其下是各面板图标工具栏。
+        // 侧栏顶栏：图标 Tab + 收起；高度与编辑区 TitleBar 对齐。
         let header_tabs = self.render_knowledge_tabs(theme, i18n, cx);
         let files_tab = !search_open
             && matches!(
@@ -2454,6 +2469,8 @@ impl Editor {
             h_flex().w_full().items_center().justify_end()
         };
 
+        let library_dock = self.render_library_dock(theme, i18n, cx);
+
         Some(
             div()
                 .id("workspace-panel")
@@ -2466,19 +2483,39 @@ impl Editor {
                 .bg(theme.popover)
                 // 右侧分隔线由拖拽手柄的 1px 线承担，此处不再画边框，避免出现双竖线。
                 .child(
-                    div()
-                        .px(px(10.0))
-                        .pt(px(10.0))
-                        .pb(px(8.0))
-                        .flex()
-                        .flex_col()
-                        .gap(px(6.0))
+                    h_flex()
+                        .id("workspace-titlebar")
+                        .w_full()
+                        .h(rgpui::title_bar::TITLE_BAR_HEIGHT)
+                        .flex_shrink_0()
+                        .items_center()
+                        .px(px(8.0))
+                        .when(cfg!(target_os = "macos"), |this| {
+                            this.pl(rgpui::title_bar::TITLE_BAR_LEFT_PADDING)
+                        })
                         .border_b(px(d.dialog_border_width))
                         .border_color(theme.border)
-                        .child(header_tabs)
+                        .child(header_tabs),
+                )
+                .child(
+                    div()
+                        .w_full()
+                        .flex_shrink_0()
+                        .px(px(10.0))
+                        .pt(px(6.0))
+                        .pb(px(6.0))
                         .child(toolbar),
                 )
-                .child(body)
+                .child(
+                    div()
+                        .flex_1()
+                        .min_h(px(0.0))
+                        .w_full()
+                        .flex()
+                        .flex_col()
+                        .child(body),
+                )
+                .child(library_dock)
                 .into_any_element(),
         )
     }

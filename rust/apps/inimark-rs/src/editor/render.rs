@@ -15,7 +15,7 @@ use crate::i18n::{I18nManager, I18nSnapshot};
 use crate::theme::{ThemeDimensions, ThemeTypography};
 use rgpui::menu::{ContextMenuExt, PopupMenu};
 use rgpui::prelude::FluentBuilder as _;
-use rgpui::title_bar::{TITLE_BAR_LEFT_PADDING, TitleBar};
+use rgpui::title_bar::TitleBar;
 
 pub(crate) const GITHUB_URL: &str = "https://github.com/launcher-rs/inimark";
 
@@ -262,15 +262,20 @@ fn supports_in_window_menu_for_target_os(target_os: &str) -> bool {
 }
 
 /// 判断当前系统是否支持窗内菜单。
+///
+/// 沉浸式标题栏已不再绘制窗内 File/Edit；保留辅助函数供平台判定单测与后续入口复用。
+#[allow(dead_code)]
 fn supports_in_window_menu() -> bool {
     supports_in_window_menu_for_target_os(std::env::consts::OS)
 }
 
-/// 标题栏开头品牌槽的展示文本（将来有图标时在此槽位拼接图标 + 名称）。
+/// 标题栏品牌文案（空文档时的居中标题已直接用 "Inimark"；保留常量避免散落字面量）。
+#[allow(dead_code)]
 const TITLEBAR_BRAND_LABEL: &str = "Inimark";
 
 /// 把原生菜单项逐项装入框架弹出菜单（递归处理子菜单）。
 /// 点击后经窗口标准分发路由到已注册的动作处理。
+#[allow(dead_code)]
 pub(super) fn push_owned_menu_items(
     mut menu: PopupMenu,
     items: &[OwnedMenuItem],
@@ -1772,64 +1777,65 @@ impl Render for Editor {
             .on_action(cx.listener(Self::on_table_align_column_right_action))
             .on_action(cx.listener(Self::on_toggle_table_headers_action))
             .on_action(cx.listener(Self::on_find_action));
-        // 标题栏菜单只在非 macOS 绘制（与原生菜单二选一）。
-        let menus = supports_in_window_menu()
-            .then(|| cx.get_menus())
-            .flatten()
-            .filter(|m| !m.is_empty());
-        // 单行组件标题栏：开头应用名 + 左侧菜单按钮，右侧窗口控制按钮由组件自动追加。
-        // 文档标题不在此显示（任务栏标题仍经 `set_window_title` 同步）。
-        // 有菜单时清零组件左内边距，改由内层菜单栏按框架左内边距对齐，
-        // 与无菜单分支的组件内边距同源（框架改动自动跟随）。
-        let titlebar = TitleBar::new();
-        let titlebar = if menus.is_none() {
-            titlebar
-        } else {
-            titlebar.pl(px(0.0))
-        };
-        // 标题栏按钮收敛到 Small 高度（24px）：34px 栏内上下各留约 5px，
-        // 文字用标题栏专用 13px 覆盖 Small 默认 14px，比品牌小一档。
-        // 展开状态由编辑器统一持有，同一时刻只允许一个菜单展开。
-        let titlebar_menu_text_size = d.titlebar_menu_text_size;
-        let menu_buttons: Vec<AnyElement> = menus
-            .as_ref()
-            .map(|list| {
-                list.iter()
-                    .enumerate()
-                    .map(|(index, menu)| {
-                        self.render_titlebar_menu(index, menu, titlebar_menu_text_size, cx)
-                    })
-                    .collect()
-            })
-            .unwrap_or_default();
-        let base = base.child(
-            titlebar.child(
-                h_flex()
-                    .w_full()
-                    .h_full()
-                    .items_center()
-                    .gap(px(d.menu_bar_gap))
-                    .pl(TITLE_BAR_LEFT_PADDING)
-                    // 开头品牌槽位：将来有标题栏图标时在此拼接图标 + 名称。
-                    // 品牌比菜单大一档（14px 加粗），与 13px 菜单形成层级。
-                    // 行高与菜单统一为 1.0，避免中英文混排时基线差 1px；
-                    // 右侧复用菜单间距再垫 4px，品牌-首菜单 8px、菜单间 4px。
-                    .child(
-                        div()
-                            .flex_shrink_0()
-                            .text_size(px(d.titlebar_brand_text_size))
-                            .line_height(relative(1.0))
-                            .font_weight(rgpui::FontWeight::SEMIBOLD)
-                            .text_color(theme.button_secondary_foreground)
-                            .pr(px(d.menu_bar_gap))
-                            .child(TITLEBAR_BRAND_LABEL),
-                    )
-                    .children(menu_buttons),
-            ),
-        );
         let workspace_width =
             self.workspace_effective_panel_width(f32::from(window.viewport_size().width));
         let is_resizing_workspace = self.workspace.resize_drag.is_some();
+        let sidebar_open = self.workspace.is_open;
+        // 沉浸式：TitleBar 只挂在编辑列顶，与侧栏顶栏并排；不再画 in-window File/Edit。
+        let mut titlebar = TitleBar::new();
+        // 侧栏开时红绿灯叠在侧栏上，编辑列标题栏不再预留 80px；关侧栏时保留默认垫宽。
+        if sidebar_open && cfg!(target_os = "macos") {
+            titlebar = titlebar.pl(px(12.));
+        }
+        let expand_label = i18n.t("workspace_expand_sidebar", &[]);
+        let document_label = Self::document_titlebar_label(
+            self.file_path.as_deref(),
+            self.document_dirty,
+            &i18n,
+        );
+        let leading: AnyElement = if sidebar_open {
+            div().flex_1().min_w(px(0.0)).into_any_element()
+        } else {
+            h_flex()
+                .flex_1()
+                .min_w(px(0.0))
+                .items_center()
+                .child(
+                    Button::new("titlebar-expand-sidebar")
+                        .icon(IconName::PanelLeftOpen)
+                        .ghost()
+                        .compact()
+                        .tooltip(expand_label.clone())
+                        .aria_label(expand_label)
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.toggle_workspace_drawer(window, cx);
+                        })),
+                )
+                .into_any_element()
+        };
+        let titlebar = titlebar.child(
+            h_flex()
+                .w_full()
+                .h_full()
+                .items_center()
+                .gap(px(d.menu_bar_gap))
+                .child(leading)
+                .child(
+                    div()
+                        .flex_shrink_0()
+                        .max_w(relative(0.5))
+                        .px(px(8.0))
+                        .text_size(px(d.titlebar_brand_text_size))
+                        .line_height(relative(1.0))
+                        .font_weight(rgpui::FontWeight::SEMIBOLD)
+                        .text_color(theme.button_secondary_foreground)
+                        .truncate()
+                        .overflow_hidden()
+                        .whitespace_nowrap()
+                        .child(document_label),
+                )
+                .child(div().flex_1().min_w(px(0.0))),
+        );
         let mut main_content = div()
             .w_full()
             .flex_1()
@@ -1883,7 +1889,7 @@ impl Render for Editor {
         } else {
             content_area
         };
-        // 编辑列：磁盘横幅在标题栏下、正文上（不含侧栏）。
+        // 编辑列：TitleBar → 磁盘横幅 → 正文（不含侧栏）。
         let mut editor_column = div()
             .id("editor-column")
             .flex()
@@ -1891,7 +1897,8 @@ impl Render for Editor {
             .flex_1()
             .min_w(px(0.0))
             .min_h(px(0.0))
-            .h_full();
+            .h_full()
+            .child(titlebar);
         if let Some(banner) = self.render_disk_banner(&theme, &i18n, cx) {
             editor_column = editor_column.child(banner);
         }

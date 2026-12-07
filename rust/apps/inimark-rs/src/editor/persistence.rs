@@ -148,6 +148,8 @@ impl Editor {
         self.pending_window_edited = false;
         self.pending_window_title_refresh = true;
         self.pending_close_after_save = false;
+        // 库动作由 save 路径在成功后 take 并执行；此处清掉避免残留。
+        self.pending_library_action_after_save = None;
         self.close_dialog_restore_focus = None;
         self.sync_workspace_after_document_path_change(cx);
         let markdown = self.serialized_document_text(cx);
@@ -215,6 +217,7 @@ impl Editor {
         let weak_editor_for_write_error = weak_editor.clone();
         let window_handle = window.window_handle();
         let should_close_after_save = self.pending_close_after_save;
+        let library_action = self.pending_library_action_after_save.take();
 
         cx.spawn(async move |_this: WeakEntity<Self>, cx: &mut AsyncApp| {
             let mut path = match prompt.await {
@@ -272,6 +275,7 @@ impl Editor {
                     let _ = weak_editor_for_write_error
                         .update(cx, |this, cx| this.discard_pending_close_after_save(cx));
                 }
+                // library_action 已 take，失败则丢弃。
                 let detail = err.to_string();
                 let _ = cx.update_window(
                     window_handle,
@@ -314,6 +318,10 @@ impl Editor {
                     if should_close_after_save {
                         window.remove_window();
                         crate::app_menu::resume_pending_application_quit_app(cx);
+                    } else if let Some(action) = library_action {
+                        let _ = weak_editor.update(cx, |this, cx| {
+                            this.finish_library_action(action, window, cx);
+                        });
                     }
                 },
             );
@@ -328,10 +336,13 @@ impl Editor {
         }
         if let Some(path) = self.file_path.clone() {
             let should_close_after_save = self.pending_close_after_save;
+            let library_action = self.pending_library_action_after_save.take();
             if self.save_to_existing_path(&path, window, cx) {
                 if should_close_after_save {
                     window.remove_window();
                     crate::app_menu::resume_pending_application_quit(cx);
+                } else if let Some(action) = library_action {
+                    self.finish_library_action(action, window, cx);
                 }
             } else if should_close_after_save {
                 self.discard_pending_close_after_save(cx);

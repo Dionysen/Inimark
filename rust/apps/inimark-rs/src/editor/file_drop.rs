@@ -310,6 +310,7 @@ impl Editor {
         self.pending_save_as = false;
         self.pending_open_link = None;
         self.pending_close_after_save = false;
+        self.pending_library_action_after_save = None;
         self.close_dialog_restore_focus = None;
         self.show_unsaved_changes_dialog = false;
         self.clear_pending_drop_replace_state(cx);

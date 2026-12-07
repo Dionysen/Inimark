@@ -7,8 +7,16 @@ use anyhow::{Context as _, bail};
 use directories::ProjectDirs;
 use serde_json::{Map, Value};
 
+pub(crate) mod libraries;
 pub(crate) mod preferences;
 
+pub(crate) use libraries::{
+    find_library, library_id_from_path, list_libraries, read_sidebar_open, record_sidebar_open,
+    remove_library, upsert_library,
+};
+
+#[allow(unused_imports)]
+pub(crate) use libraries::{LibraryRecord, ensure_libraries_migrated, last_library_id};
 pub(crate) use preferences::{
     ConfigRecoveryReason, EditorSettings, ExportThemeMode, ImagePasteBehavior, LinkUpdateMode,
     PendingConfigRecovery, StartupOpenPreference, apply_configured_language,
@@ -168,6 +176,9 @@ pub(crate) fn read_last_vault() -> anyhow::Result<Option<PathBuf>> {
 }
 
 /// 记住上次打开的库根目录。
+///
+/// 打开库路径现经 `upsert_library`（内部也会写 `.last-vault`）；保留此入口供迁移/测试。
+#[allow(dead_code)]
 pub(crate) fn record_last_vault(path: &Path) -> anyhow::Result<()> {
     record_last_vault_with_dirs(path, &InimarkConfigDirs::from_system()?)
 }

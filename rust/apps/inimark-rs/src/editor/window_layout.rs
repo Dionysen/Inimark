@@ -379,6 +379,31 @@ impl Editor {
         }
     }
 
+    /// 窗内标题栏居中标签：仅文件名（或 stem），脏标记前缀；无路径时显示品牌名。
+    ///
+    /// 与 [`Self::window_title`] 不同，这里不附文件夹后缀（OS 标题仍走 `window_title`）。
+    pub(super) fn document_titlebar_label(
+        file_path: Option<&Path>,
+        is_dirty: bool,
+        i18n: &crate::i18n::I18nSnapshot,
+    ) -> String {
+        let base = if let Some(path) = file_path {
+            path.file_stem()
+                .or_else(|| path.file_name())
+                .map(|name| name.to_string_lossy().into_owned())
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| path.to_string_lossy().into_owned())
+        } else {
+            "Inimark".to_string()
+        };
+        let dirty_marker = i18n.t("win_dirty_marker", &[]);
+        if is_dirty && !dirty_marker.is_empty() {
+            format!("{dirty_marker} {base}")
+        } else {
+            base
+        }
+    }
+
     /// 响应切换视图模式动作（渲染/源码互切）。
     pub(crate) fn on_toggle_view_mode_action(
         &mut self,
@@ -651,6 +676,38 @@ mod tests {
         let dirty = Editor::window_title(Some(std::path::Path::new("/tmp/notes.md")), true, &i18n);
         let marker = i18n.t("win_dirty_marker", &[]);
         assert_eq!(dirty, format!("{marker} Inimark - notes.md (tmp)"));
+    }
+
+    #[test]
+    fn document_titlebar_label_uses_stem_without_folder_suffix() {
+        let manager = crate::i18n::I18nManager::new_with_language_id("en-US");
+        let i18n = manager.snapshot();
+
+        assert_eq!(Editor::document_titlebar_label(None, false, &i18n), "Inimark");
+        assert_eq!(
+            Editor::document_titlebar_label(
+                Some(std::path::Path::new("/tmp/notes.md")),
+                false,
+                &i18n
+            ),
+            "notes"
+        );
+        assert_eq!(
+            Editor::document_titlebar_label(
+                Some(std::path::Path::new("docs/notes.md")),
+                false,
+                &i18n
+            ),
+            "notes"
+        );
+
+        let dirty = Editor::document_titlebar_label(
+            Some(std::path::Path::new("/tmp/notes.md")),
+            true,
+            &i18n,
+        );
+        let marker = i18n.t("win_dirty_marker", &[]);
+        assert_eq!(dirty, format!("{marker} notes"));
     }
 
     #[test]

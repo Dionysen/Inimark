@@ -31,9 +31,9 @@ cargo check -p inimark --no-default-features
 
 | 状态 | 条数 | 含义 |
 | --- | --- | --- |
-| done | 19 | rumark 迁入 + core 索引 + 侧栏骨架 + 打开库 + 树内新建 |
+| done | 20 | rumark 迁入 + core 索引 + 侧栏骨架 + 打开库 + 树内新建 + 多库坞 |
 | partial | 24 | 有数据层或缺接线 / UI |
-| todo | 55 | 尚未开始 |
+| todo | 54 | 尚未开始 |
 | non-goal | 10 | 与 Web 边界一致，不迁（含表内 + §15） |
 | **合计追踪** | **108** | 表内 `MIG-*` 行 |
 
@@ -104,7 +104,7 @@ cargo check -p inimark --no-default-features
 | ID | 标题 | 状态 | 优先级 | 依赖 | 验收 | 验证 | Web / 备注 |
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | MIG-V-01 | 「打开文件夹为库」入口 | done | P0 | — | 菜单/`Ctrl+Shift+O`/拖入目录；记住上次库 | 单元：`last-vault`/钉根/拖目录；手工开 `docs/zh` | 配置目录 `.last-vault`；`vault_root_pinned` |
-| MIG-V-02 | 多库列表切换与移除 | todo | P0 | MIG-V-01 | 库列表持久化；切换后会话隔离 | 手工两库 | Libraries 设置 |
+| MIG-V-02 | 多库列表切换与移除 | done | P0 | MIG-V-01 | 库列表持久化；切换后会话隔离 | 单元：`libraries`；手工两库坞 | 设置页分区仍见 MIG-U-07；坞内可切换/添加/关闭/移除 |
 | MIG-V-03 | 文件树过滤与排序 | partial | P0 | — | 只列 md/txt；跳过 `.` 与忽略目录；名称排序 | core vault 测试 + UI | |
 | MIG-V-04 | 新建笔记 / 文件夹 | done | P0 | MIG-V-01 | Files 工具栏+文件夹右键；默认名+树内联改名；笔记改名后打开 | 单元：唯一名/目标目录/库根约束；手工 | Web `sidebar.ts`；Esc 保留默认名 |
 | MIG-V-05 | 重命名（F2）+ 索引同步 | done | P0 | MIG-V-01 | 调 `KnowledgeState::rename_document`；书签/会话路径更新 | core rename 测试 + UI | 右键 / F2；重名冲突拒绝 |
@@ -167,8 +167,8 @@ cargo check -p inimark --no-default-features
 
 | ID | 标题 | 状态 | 优先级 | 依赖 | 验收 | 验证 | Web / 备注 |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| MIG-U-01 | 标题栏 / 状态栏 / 菜单 | done | P0 | — | 基本 chrome 可用 | 手工 | |
-| MIG-U-01a | 左栏图标 Tab + Files 工具栏 | done | P0 | — | Files/Search/Bookmarks/Tags 图标 Tab；新建/排序/定位/折叠展开；齿轮开偏好 | `cargo check -p inimark`；手工 | Links 暂退出左栏待重挂；刷新索引暂隐；U-02/U-03 仍 todo |
+| MIG-U-01 | 标题栏 / 状态栏 / 菜单 | done | P0 | — | 基本 chrome 可用；沉浸式 TitleBar 仅编辑列 | 手工收起/展开与居中标题 | 窗内 File/Edit 已去掉；macOS 仍用原生 `app_menu` |
+| MIG-U-01a | 左栏图标 Tab + Files 工具栏 | done | P0 | — | Files/Search/Bookmarks/Tags 图标 Tab；新建/排序/定位/折叠展开；顶栏收起；底坞齿轮 | `cargo check -p inimark`；手工 | Links 暂退出左栏待重挂；刷新索引暂隐；U-02/U-03 仍 todo；齿轮迁库坞 |
 | MIG-U-02 | 双侧栏容器 | todo | P0 | — | 左右可挂面板、可拖宽、可收起 | 手工 | `right-sidebar.ts` / tab-layout |
 | MIG-U-03 | 侧栏标签分配（设置） | todo | P1 | MIG-U-02 | 文件/搜索/书签/标签/大纲/图谱可分左右 | 改设置即时 | Appearance |
 | MIG-U-04 | 沉浸：自动隐藏标题栏/状态栏 | partial | P1 | — | 与设置一致 | 手工 | rumark 有部分 |

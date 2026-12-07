@@ -40,6 +40,7 @@ mod history;
 mod image_cache;
 mod image_menu;
 mod knowledge;
+mod libraries_ui;
 mod persistence;
 /// 文档读取入口：启动、菜单打开与拖放打开共用同一套 BOM / 编码处理。
 pub(crate) use persistence::{read_error_detail, read_markdown_file};
@@ -50,6 +51,7 @@ mod selection;
 mod source_map;
 mod status_bar;
 mod table_edit;
+#[allow(dead_code)]
 mod titlebar_menu;
 mod update;
 mod vault_entries;
@@ -84,6 +86,14 @@ pub(crate) const DOCUMENT_LOAD_BUDGET_MS: u64 = 8;
 pub(crate) const MIN_LOADING_DISPLAY: Duration = Duration::from_millis(900);
 
 use self::workspace::WorkspaceState;
+
+/// 脏文档保存成功后要继续完成的库坞动作。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum PendingLibraryAction {
+    Switch { id: String },
+    Close,
+    Remove { id: String },
+}
 
 /// 延迟到有 `Window` 可用时再执行的链接跳转请求。
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -162,6 +172,8 @@ pub struct Editor {
     show_unsaved_changes_dialog: bool,
     /// 为真时，下次保存成功后关闭窗口。
     pending_close_after_save: bool,
+    /// 保存成功后继续执行的库切换 / 关闭 / 移除动作。
+    pending_library_action_after_save: Option<PendingLibraryAction>,
     /// 关闭对话框取消时要恢复的焦点目标。
     close_dialog_restore_focus: Option<EntityId>,
     pending_drop_replace_path: Option<PathBuf>,
@@ -178,12 +190,17 @@ pub struct Editor {
     pending_reveal: Option<PendingReveal>,
     context_menu: Option<ContextMenuState>,
     /// 标题栏当前展开的菜单下标（同一时刻只允许一个）。
+    /// 沉浸式标题栏暂不绘制窗内菜单，字段与 `titlebar_menu` 模块一并保留。
+    #[allow(dead_code)]
     titlebar_menu_open: Option<usize>,
     /// 展开中的标题栏下拉菜单实体。
+    #[allow(dead_code)]
     titlebar_menu_popup: Option<Entity<PopupMenu>>,
     /// 标题栏菜单的关闭订阅（丢弃菜单实体前释放）。
+    #[allow(dead_code)]
     titlebar_menu_subscription: Option<Subscription>,
     /// 展开标题栏菜单前的焦点，关闭后归还给文档。
+    #[allow(dead_code)]
     titlebar_menu_restore_focus: Option<FocusHandle>,
     table_insert_dialog: Option<TableInsertDialogState>,
     link_dialog: Option<LinkDialogState>,
@@ -447,6 +464,7 @@ impl Editor {
             update_dialog: None,
             show_unsaved_changes_dialog: false,
             pending_close_after_save: false,
+            pending_library_action_after_save: None,
             close_dialog_restore_focus: None,
             pending_drop_replace_path: None,
             show_drop_replace_dialog: false,
@@ -454,6 +472,8 @@ impl Editor {
             drop_replace_restore_focus: None,
             workspace: {
                 let mut workspace = WorkspaceState::default();
+                // 缺省打开；`.sidebar-open` 有记录时恢复上次开合。
+                workspace.is_open = crate::config::read_sidebar_open();
                 workspace.file_tree_focus = Some(cx.focus_handle());
                 workspace
             },
