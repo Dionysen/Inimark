@@ -1214,14 +1214,33 @@ fn update_app_preferences(
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum PreferencesNav {
-    File,
+    Editor,
+    Appearance,
     Theme,
+    Shortcuts,
+    Libraries,
+    Publish,
     Image,
     Export,
-    Shortcuts,
-    StatusBar,
-    Update,
+    Graph,
+    Ai,
+    About,
 }
+
+/// Web 对齐后的设置导航顺序（不含本轮隐藏的 Dev）。
+const PREFERENCES_NAV_ORDER: &[PreferencesNav] = &[
+    PreferencesNav::Editor,
+    PreferencesNav::Appearance,
+    PreferencesNav::Theme,
+    PreferencesNav::Shortcuts,
+    PreferencesNav::Libraries,
+    PreferencesNav::Publish,
+    PreferencesNav::Image,
+    PreferencesNav::Export,
+    PreferencesNav::Graph,
+    PreferencesNav::Ai,
+    PreferencesNav::About,
+];
 
 /// 独立的偏好设置窗口视图。
 pub(crate) struct PreferencesWindow {
@@ -1272,6 +1291,10 @@ pub(crate) struct PreferencesWindow {
     mirror_probe_results: Vec<updater::MirrorProbe>,
     /// 设置窗口持有的镜像多行输入状态。
     mirrors_input: Entity<InputState>,
+    /// 设置搜索框输入状态。
+    search_input: Entity<InputState>,
+    /// 当前搜索关键词（小写匹配前保持原样）。
+    search_query: String,
 }
 
 /// 快捷键字符串转框架值（解析失败的条目丢弃，与旧规范化语义一致）。
@@ -1341,7 +1364,8 @@ impl PreferencesWindow {
                 .submit_on_enter(false)
                 .default_value(preferences.custom_mirrors.join("\n"))
         });
-        cx.subscribe(&mirrors_input, Self::on_mirrors_input_change)
+        // 镜像文本在失焦时落盘，需要 Window。
+        cx.subscribe_in(&mirrors_input, window, Self::on_mirrors_input_change)
             .detach();
         let auto_save_delay_input = cx.new(|cx| {
             InputState::new(window, cx)
@@ -1355,8 +1379,19 @@ impl PreferencesWindow {
             Self::on_auto_save_delay_input_change,
         )
         .detach();
+        let search_placeholder = cx
+            .global::<I18nManager>()
+            .snapshot()
+            .t("pref_search_placeholder", &[]);
+        let search_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .submit_on_enter(true)
+                .placeholder(search_placeholder)
+        });
+        cx.subscribe_in(&search_input, window, Self::on_search_input_change)
+            .detach();
         Self {
-            nav: PreferencesNav::File,
+            nav: PreferencesNav::Editor,
             startup_open,
             selected_theme_id: selected_theme_id.clone(),
             image_paste_behavior,
@@ -1398,6 +1433,8 @@ impl PreferencesWindow {
             mirror_probe_checking: false,
             mirror_probe_results: Vec::new(),
             mirrors_input,
+            search_input,
+            search_query: String::new(),
         }
     }
 
@@ -1433,56 +1470,19 @@ impl PreferencesWindow {
         }
     }
 
-    /// 切换到文件偏好页。
-    fn set_nav_file(&mut self, _: &ClickEvent, _: &mut Window, cx: &mut Context<Self>) {
-        self.nav = PreferencesNav::File;
-        self.stop_all_hotkey_recordings(cx);
+    /// 切换设置分区；离开 Shortcuts 时停止录制。
+    fn set_nav(&mut self, nav: PreferencesNav, cx: &mut Context<Self>) {
+        if nav != PreferencesNav::Shortcuts {
+            self.stop_all_hotkey_recordings(cx);
+        } else {
+            self.shortcut_error = None;
+        }
+        self.nav = nav;
         cx.notify();
     }
 
-    /// 切换到主题偏好页。
-    fn set_nav_theme(&mut self, _: &ClickEvent, _: &mut Window, cx: &mut Context<Self>) {
-        self.nav = PreferencesNav::Theme;
-        self.stop_all_hotkey_recordings(cx);
-        cx.notify();
-    }
-
-    /// 切换到图片偏好页。
-    fn set_nav_image(&mut self, _: &ClickEvent, _: &mut Window, cx: &mut Context<Self>) {
-        self.nav = PreferencesNav::Image;
-        self.stop_all_hotkey_recordings(cx);
-        cx.notify();
-    }
-
-    /// 切换到导出偏好页。
-    fn set_nav_export(&mut self, _: &ClickEvent, _: &mut Window, cx: &mut Context<Self>) {
-        self.nav = PreferencesNav::Export;
-        self.stop_all_hotkey_recordings(cx);
-        cx.notify();
-    }
-
-    /// 切换到快捷键偏好页。
-    fn set_nav_shortcuts(&mut self, _: &ClickEvent, _: &mut Window, cx: &mut Context<Self>) {
-        self.nav = PreferencesNav::Shortcuts;
-        self.shortcut_error = None;
-        cx.notify();
-    }
-
-    /// 切换到状态栏偏好页。
-    fn set_nav_status_bar(&mut self, _: &ClickEvent, _: &mut Window, cx: &mut Context<Self>) {
-        self.nav = PreferencesNav::StatusBar;
-        self.stop_all_hotkey_recordings(cx);
-        cx.notify();
-    }
-
-    /// 切换到更新偏好页。
-    fn set_nav_update(&mut self, _: &ClickEvent, _: &mut Window, cx: &mut Context<Self>) {
-        self.nav = PreferencesNav::Update;
-        self.stop_all_hotkey_recordings(cx);
-        cx.notify();
-    }
-
-    /// 取消修改并关闭偏好窗口。
+    /// 取消修改并关闭偏好窗口（无底栏后保留给测试/兼容调用）。
+    #[allow(dead_code)]
     fn cancel(&mut self, _: &ClickEvent, window: &mut Window, _: &mut Context<Self>) {
         window.remove_window();
     }
@@ -1561,8 +1561,17 @@ impl PreferencesWindow {
         .detach();
     }
 
-    /// 保存草稿偏好并应用到全局。
+    /// 保存草稿偏好并应用到全局（保留给测试与兼容路径）。
+    #[allow(dead_code)]
     fn save(&mut self, _: &ClickEvent, window: &mut Window, cx: &mut Context<Self>) {
+        self.persist_live(Some(window), cx);
+    }
+
+    /// 即时落盘并应用当前草稿；失败时若有窗口则沿用原 Save 提示。
+    ///
+    /// 运行时副作用（主题/键位/`refresh_windows`）延后到当前副作用周期结束，
+    /// 避免在输入派发（`on_input`）仍占用 App 可变借用时又触发 hover/move/activate 重入崩溃。
+    fn persist_live(&mut self, window: Option<&mut Window>, cx: &mut Context<Self>) {
         if !self.has_unsaved_changes() {
             return;
         }
@@ -1590,6 +1599,9 @@ impl PreferencesWindow {
         ) {
             Ok(preferences) => preferences,
             Err(err) => {
+                let Some(window) = window else {
+                    return;
+                };
                 // 取保存失败弹窗文案（借用及时释放，避免与后续弹窗的可变借用冲突）。
                 let (ok, title) = {
                     let i18n = cx.global::<I18nManager>().snapshot();
@@ -1613,41 +1625,23 @@ impl PreferencesWindow {
             }
         };
 
-        self.apply_saved_preferences(preferences, window, cx);
+        // sync 前记下旧主题/键位，供 defer 判断是否需要重装绑定。
+        let theme_before = self.saved_theme_id.clone();
+        let keys_before = self.saved_keybindings.clone();
+        // 写盘成功后立刻对齐草稿基线，避免延后 apply 前重复 persist。
+        self.sync_saved_baselines();
+        // Switch 点击时会把内部 state 设回旧 `checked`，必须本帧 notify 才能用新草稿重绘。
+        cx.notify();
+        let entity = cx.weak_entity();
+        cx.defer(move |cx| {
+            let _ = entity.update(cx, |this, cx| {
+                this.apply_runtime_preferences(&preferences, &theme_before, &keys_before, cx);
+            });
+        });
     }
 
-    /// 将已保存偏好应用到主题、键位与状态栏。
-    fn apply_saved_preferences(
-        &mut self,
-        preferences: AppPreferences,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if !crate::theme::set_theme_by_id(cx, &preferences.default_theme_id) {
-            crate::theme::set_theme_by_id(cx, FALLBACK_THEME_ID);
-        }
-        // 清空会连带移除输入框/树等框架绑定（链接弹窗回退键即因此失效），重装时一并恢复。
-        cx.clear_key_bindings();
-        rgpui::input_ui::init(cx);
-        rgpui::tree::init(cx);
-        install_keybindings(cx, &preferences.keybindings);
-        crate::app_menu::install_menus(cx);
-        cx.update_global::<EditorSettings, _>(|settings, _cx| {
-            settings.status_bar_settings.status_bar_enabled = preferences.status_bar.enabled;
-            settings.status_bar_settings.status_bar_show_word_count =
-                preferences.status_bar.show_word_count;
-            settings.status_bar_settings.status_bar_show_cursor_position =
-                preferences.status_bar.show_cursor_position;
-            settings.status_bar_settings.status_bar_show_sidebar_toggle =
-                preferences.status_bar.show_sidebar_toggle;
-            settings.status_bar_settings.status_bar_show_mode_switch =
-                preferences.status_bar.show_mode_switch;
-            settings.custom_mirrors = preferences.custom_mirrors.clone();
-            settings.use_mirrors = preferences.use_mirrors;
-        });
-        cx.refresh_windows();
-        window.activate_window();
-        self.focus_handle.focus(window, cx);
+    /// 把当前草稿字段同步为已保存基线（不碰主题/键位/刷新）。
+    fn sync_saved_baselines(&mut self) {
         self.saved_startup_open = self.startup_open;
         self.saved_theme_id = self.selected_theme_id.clone();
         self.saved_image_paste_behavior = self.image_paste_behavior;
@@ -1664,27 +1658,94 @@ impl PreferencesWindow {
         self.saved_status_bar_show_mode_switch = self.status_bar_show_mode_switch;
         self.saved_custom_mirrors_text = self.custom_mirrors_text.clone();
         self.saved_use_mirrors = self.use_mirrors;
+    }
+
+    /// 将已落盘偏好应用到主题、键位与状态栏（不含激活窗口）。
+    ///
+    /// `theme_before` / `keys_before` 为本次变更前的已保存值，用于跳过无谓的键位重装。
+    fn apply_runtime_preferences(
+        &mut self,
+        preferences: &AppPreferences,
+        theme_before: &str,
+        keys_before: &BTreeMap<String, Vec<String>>,
+        cx: &mut Context<Self>,
+    ) {
+        let theme_changed = theme_before != preferences.default_theme_id.as_str();
+        if theme_changed
+            && !crate::theme::set_theme_by_id(cx, &preferences.default_theme_id)
+        {
+            crate::theme::set_theme_by_id(cx, FALLBACK_THEME_ID);
+        }
+
+        let keys_changed = normalize_shortcut_config(&preferences.keybindings)
+            != normalize_shortcut_config(keys_before);
+        if theme_changed || keys_changed {
+            // 清空会连带移除输入框/树等框架绑定，重装时一并恢复。
+            cx.clear_key_bindings();
+            rgpui::input_ui::init(cx);
+            rgpui::tree::init(cx);
+            install_keybindings(cx, &preferences.keybindings);
+            crate::app_menu::install_menus(cx);
+        }
+
+        cx.update_global::<EditorSettings, _>(|settings, _cx| {
+            settings.status_bar_settings.status_bar_enabled = preferences.status_bar.enabled;
+            settings.status_bar_settings.status_bar_show_word_count =
+                preferences.status_bar.show_word_count;
+            settings.status_bar_settings.status_bar_show_cursor_position =
+                preferences.status_bar.show_cursor_position;
+            settings.status_bar_settings.status_bar_show_sidebar_toggle =
+                preferences.status_bar.show_sidebar_toggle;
+            settings.status_bar_settings.status_bar_show_mode_switch =
+                preferences.status_bar.show_mode_switch;
+            settings.custom_mirrors = preferences.custom_mirrors.clone();
+            settings.use_mirrors = preferences.use_mirrors;
+        });
+        // 主窗口状态栏等读全局快照；偏好窗 Switch 已靠前面的 notify 更新。
+        cx.refresh_windows();
         cx.notify();
     }
 
-    /// 构造左侧导航按钮（框架 `Button` 承载选中态）。
-    fn nav_button(
+    /// 将已保存偏好应用到主题、键位与状态栏（测试与显式 apply 路径）。
+    #[allow(dead_code)]
+    fn apply_saved_preferences(
+        &mut self,
+        preferences: AppPreferences,
+        window: Option<&mut Window>,
+        cx: &mut Context<Self>,
+    ) {
+        let theme_before = crate::theme::active_theme_id(cx);
+        let keys_before = self.saved_keybindings.clone();
+        self.apply_runtime_preferences(&preferences, &theme_before, &keys_before, cx);
+        // 仅显式 apply（非输入回调内的即时路径）才激活/聚焦窗口。
+        if let Some(window) = window {
+            window.activate_window();
+            self.focus_handle.focus(window, cx);
+        }
+        self.sync_saved_baselines();
+        cx.notify();
+    }
+
+    /// 构造左侧图标+标签导航行（宽约 220）。
+    fn nav_item(
         &self,
         id: &'static str,
+        icon: IconName,
         label: String,
         selected: bool,
-        _theme: &Theme,
-        on_click: fn(&mut Self, &ClickEvent, &mut Window, &mut Context<Self>),
+        nav: PreferencesNav,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let button = Button::new(id)
+            .icon(icon)
             .label(label)
             .w_full()
-            .on_click(cx.listener(on_click));
+            .justify_start()
+            .on_click(cx.listener(move |this, _, _, cx| this.set_nav(nav, cx)));
         if selected {
             button.primary()
         } else {
-            button.secondary()
+            button.ghost()
         }
     }
 
@@ -1755,9 +1816,9 @@ impl PreferencesWindow {
             .w(px(280.0))
             .on_change(move |ix, _, _, cx| {
                 if let Some(option) = options.get(ix).copied() {
-                    entity.update(cx, |this, cx| {
+                    let _ = entity.downgrade().update_in(cx, |this, window, cx| {
                         this.startup_open = option;
-                        cx.notify();
+                        this.persist_live(Some(window), cx);
                     });
                 }
             });
@@ -1780,9 +1841,9 @@ impl PreferencesWindow {
             .w(px(280.0))
             .on_change(move |ix, _, _, cx| {
                 if let Some(mode) = link_options.get(ix).copied() {
-                    link_entity.update(cx, |this, cx| {
+                    let _ = link_entity.downgrade().update_in(cx, |this, window, cx| {
                         this.link_update_on_move = mode;
-                        cx.notify();
+                        this.persist_live(Some(window), cx);
                     });
                 }
             });
@@ -1795,9 +1856,9 @@ impl PreferencesWindow {
                 .color(accent)
                 .on_change(move |new_checked: bool, _, cx| {
                     let value = new_checked;
-                    auto_save_entity.update(cx, |this, cx| {
+                    let _ = auto_save_entity.downgrade().update_in(cx, |this, window, cx| {
                         this.auto_save = value;
-                        cx.notify();
+                        this.persist_live(Some(window), cx);
                     });
                 });
         let delay_units = [
@@ -1836,7 +1897,6 @@ impl PreferencesWindow {
                                 }
                             }
                         }
-                        cx.notify();
                         sync_to
                     });
                     if let Some(text) = sync_to {
@@ -1846,6 +1906,9 @@ impl PreferencesWindow {
                             });
                         });
                     }
+                    let _ = delay_entity.downgrade().update_in(cx, |this, window, cx| {
+                        this.persist_live(Some(window), cx);
+                    });
                 }
             });
         let delay_controls = div()
@@ -1906,7 +1969,7 @@ impl PreferencesWindow {
                     .text_color(theme.muted_foreground)
                     .child(i18n.t("pref_file_association_hint", &[])),
             );
-        Self::settings_page("preferences-page-file", page)
+        Self::settings_page("preferences-page-editor", page)
     }
 
     /// 渲染主题选择页（下拉框由框架 `Select` 组件承载）。
@@ -1932,9 +1995,9 @@ impl PreferencesWindow {
             .on_change(move |ix, _, _, cx| {
                 if let Some(entry) = entries.get(ix) {
                     let theme_id = entry.id.clone();
-                    entity.update(cx, |this, cx| {
+                    let _ = entity.downgrade().update_in(cx, |this, window, cx| {
                         this.selected_theme_id = theme_id;
-                        cx.notify();
+                        this.persist_live(Some(window), cx);
                     });
                 }
             });
@@ -2011,9 +2074,9 @@ impl PreferencesWindow {
             .w(px(280.0))
             .on_change(move |ix, _, _, cx| {
                 if let Some(behavior) = options.get(ix).copied() {
-                    entity.update(cx, |this, cx| {
+                    let _ = entity.downgrade().update_in(cx, |this, window, cx| {
                         this.image_paste_behavior = behavior;
-                        cx.notify();
+                        this.persist_live(Some(window), cx);
                     });
                 }
             });
@@ -2047,9 +2110,9 @@ impl PreferencesWindow {
             .color(accent)
             .on_change(move |new_checked: bool, _, cx| {
                 let value = new_checked;
-                entity.update(cx, |this, cx| {
+                let _ = entity.downgrade().update_in(cx, |this, window, cx| {
                     this.export_include_toc = value;
-                    cx.notify();
+                    this.persist_live(Some(window), cx);
                 });
             });
         let options = [
@@ -2069,9 +2132,9 @@ impl PreferencesWindow {
             .w(px(280.0))
             .on_change(move |ix, _, _, cx| {
                 if let Some(mode) = options.get(ix).copied() {
-                    theme_entity.update(cx, |this, cx| {
+                    let _ = theme_entity.downgrade().update_in(cx, |this, window, cx| {
                         this.export_theme = mode;
-                        cx.notify();
+                        this.persist_live(Some(window), cx);
                     });
                 }
             });
@@ -2210,7 +2273,7 @@ impl PreferencesWindow {
         &mut self,
         command: ShortcutCommand,
         _: &ClickEvent,
-        _: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         if let Some(definition) = shortcut_definitions()
@@ -2225,7 +2288,7 @@ impl PreferencesWindow {
             state.update(cx, |state, cx| state.set_hotkeys(current, cx));
         }
         self.shortcut_error = None;
-        cx.notify();
+        self.persist_live(Some(window), cx);
     }
 
     /// 当前草稿下指定命令的生效快捷键（框架值形式，用于初始化与回滚）。
@@ -2346,8 +2409,12 @@ impl PreferencesWindow {
                 .recording_text(i18n.t("pref_keys_recording", &[]))
                 .on_change(move |values, _window, cx| {
                     let values = values.to_vec();
-                    let _ = window_entity.update(cx, |this, cx| {
+                    // 成功提交后再落盘；persist 不放进 commit_hotkey_list，以免破坏草稿脏检查测试。
+                    let _ = window_entity.update_in(cx, |this, window, cx| {
                         this.commit_hotkey_list(command, &values, cx);
+                        if this.shortcut_error.is_none() && this.has_unsaved_changes() {
+                            this.persist_live(Some(window), cx);
+                        }
                     });
                 })
         });
@@ -2473,7 +2540,7 @@ impl PreferencesWindow {
         let accent = theme.button_primary;
         let switch_row = |label: &str,
                           checked: bool,
-                          on_toggle: fn(&mut Self, bool, &mut Context<Self>),
+                          on_toggle: fn(&mut Self, bool, &mut Window, &mut Context<Self>),
                           cx: &mut Context<Self>| {
             let entity = cx.entity().clone();
             let toggle = Switch::new(ElementId::Name(
@@ -2483,8 +2550,8 @@ impl PreferencesWindow {
             .color(accent)
             .on_change(move |new_checked: bool, _, cx| {
                 let value = new_checked;
-                entity.update(cx, |this, cx| {
-                    on_toggle(this, value, cx);
+                let _ = entity.downgrade().update_in(cx, |this, window, cx| {
+                    on_toggle(this, value, window, cx);
                 });
             });
             Self::setting_row(label, toggle, theme)
@@ -2498,64 +2565,74 @@ impl PreferencesWindow {
             .child(switch_row(
                 &i18n.t("pref_status_bar_enabled", &[]),
                 self.status_bar_enabled,
-                |this, value, cx| {
+                |this, value, window, cx| {
                     this.status_bar_enabled = value;
-                    cx.notify();
+                    this.persist_live(Some(window), cx);
                 },
                 cx,
             ))
             .child(switch_row(
                 &i18n.t("pref_status_bar_word_count", &[]),
                 self.status_bar_show_word_count,
-                |this, value, cx| {
+                |this, value, window, cx| {
                     this.status_bar_show_word_count = value;
-                    cx.notify();
+                    this.persist_live(Some(window), cx);
                 },
                 cx,
             ))
             .child(switch_row(
                 &i18n.t("pref_status_bar_cursor_position", &[]),
                 self.status_bar_show_cursor_position,
-                |this, value, cx| {
+                |this, value, window, cx| {
                     this.status_bar_show_cursor_position = value;
-                    cx.notify();
+                    this.persist_live(Some(window), cx);
                 },
                 cx,
             ))
             .child(switch_row(
                 &i18n.t("pref_status_bar_sidebar_toggle", &[]),
                 self.status_bar_show_sidebar_toggle,
-                |this, value, cx| {
+                |this, value, window, cx| {
                     this.status_bar_show_sidebar_toggle = value;
-                    cx.notify();
+                    this.persist_live(Some(window), cx);
                 },
                 cx,
             ))
             .child(switch_row(
                 &i18n.t("pref_status_bar_mode_switch", &[]),
                 self.status_bar_show_mode_switch,
-                |this, value, cx| {
+                |this, value, window, cx| {
                     this.status_bar_show_mode_switch = value;
-                    cx.notify();
+                    this.persist_live(Some(window), cx);
                 },
                 cx,
             ));
 
-        Self::settings_page("preferences-page-status-bar", items)
+        Self::settings_page("preferences-page-appearance", items)
     }
 
-    /// 镜像输入框变更：把最新文本同步到草稿字段，供脏检查与保存使用。
+    /// 镜像输入框变更：草稿同步；失焦时即时落盘。
     fn on_mirrors_input_change(
         &mut self,
-        _input: Entity<InputState>,
-        _event: &InputEvent,
+        _input: &Entity<InputState>,
+        event: &InputEvent,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.custom_mirrors_text = self.mirrors_input.read(cx).value().to_string();
-        cx.notify();
+        match event {
+            InputEvent::Change => {
+                self.custom_mirrors_text = self.mirrors_input.read(cx).value().to_string();
+                cx.notify();
+            }
+            InputEvent::Blur => {
+                self.custom_mirrors_text = self.mirrors_input.read(cx).value().to_string();
+                self.persist_live(Some(window), cx);
+            }
+            _ => {}
+        }
     }
 
-    /// 自动保存延迟输入：合法数值写入草稿毫秒；失焦后回写规范显示值。
+    /// 自动保存延迟输入：合法数值写入草稿毫秒；失焦后回写规范值并落盘。
     fn on_auto_save_delay_input_change(
         &mut self,
         _input: &Entity<InputState>,
@@ -2580,15 +2657,21 @@ impl PreferencesWindow {
                 self.auto_save_delay_input.update(cx, |input, cx| {
                     input.set_value(text, window, cx);
                 });
+                self.persist_live(Some(window), cx);
             }
             _ => {}
         }
     }
 
-    /// 镜像开关变更（草稿态，保存按钮生效）。
-    fn on_use_mirrors_change(&mut self, checked: bool, cx: &mut Context<Self>) {
+    /// 镜像开关变更后即时落盘。
+    fn on_use_mirrors_change(
+        &mut self,
+        checked: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.use_mirrors = checked;
-        cx.notify();
+        self.persist_live(Some(window), cx);
     }
 
     /// 「检查镜像」：后台逐个探测候选的 API 与安装包，结果写回「更新」页。
@@ -2627,7 +2710,7 @@ impl PreferencesWindow {
         self.mirrors_input
             .update(cx, |input, cx| input.set_value(text.clone(), window, cx));
         self.custom_mirrors_text = text;
-        cx.notify();
+        self.persist_live(Some(window), cx);
     }
 
     /// 「更新」偏好页：镜像开关 + 自定义镜像前缀 + 手动检查更新按钮。
@@ -2674,28 +2757,6 @@ impl PreferencesWindow {
                             .flex()
                             .items_center()
                             .gap(px(d.dialog_button_gap))
-                            .child(
-                                div()
-                                    .text_size(px(ThemeTypography::DEFAULT.dialog_body_size * 0.85))
-                                    .text_color(
-                                        if self.custom_mirrors_text
-                                            == self.saved_custom_mirrors_text
-                                        {
-                                            theme.muted_foreground
-                                        } else {
-                                            theme.button_primary
-                                        },
-                                    )
-                                    .child(
-                                        if self.custom_mirrors_text
-                                            == self.saved_custom_mirrors_text
-                                        {
-                                            i18n.t("pref_update_saved", &[])
-                                        } else {
-                                            i18n.t("pref_update_unsaved", &[])
-                                        },
-                                    ),
-                            )
                             .child(
                                 Button::new("pref-update-fill-default-mirrors")
                                     .label(i18n.t("pref_update_fill_default_mirrors", &[]))
@@ -2761,7 +2822,9 @@ impl PreferencesWindow {
                         .checked(self.use_mirrors)
                         .color(theme.button_primary)
                         .on_change(move |checked, _, cx| {
-                            entity.update(cx, |this, cx| this.on_use_mirrors_change(checked, cx));
+                            let _ = entity.downgrade().update_in(cx, |this, window, cx| {
+                                this.on_use_mirrors_change(checked, window, cx);
+                            });
                         }),
                         theme,
                     ))
@@ -2795,7 +2858,187 @@ impl PreferencesWindow {
                     ),
             );
 
-        Self::settings_page("preferences-page-update", items)
+        Self::settings_page("preferences-page-about", items)
+    }
+
+    /// 未实现分区的占位页。
+    fn render_placeholder_page(
+        theme: &Theme,
+        i18n: &crate::i18n::I18nSnapshot,
+    ) -> AnyElement {
+        Self::settings_page(
+            "preferences-page-placeholder",
+            div()
+                .w_full()
+                .flex_1()
+                .min_h(px(120.0))
+                .flex()
+                .items_center()
+                .justify_center()
+                .text_size(px(ThemeTypography::DEFAULT.dialog_body_size))
+                .text_color(theme.muted_foreground)
+                .child(i18n.t("pref_section_placeholder", &[])),
+        )
+    }
+
+    /// 导航分区导航文案。
+    fn nav_label(nav: PreferencesNav, i18n: &crate::i18n::I18nSnapshot) -> String {
+        match nav {
+            PreferencesNav::Editor => i18n.t("pref_nav_editor", &[]),
+            PreferencesNav::Appearance => i18n.t("pref_nav_appearance", &[]),
+            PreferencesNav::Theme => i18n.t("pref_nav_theme", &[]),
+            PreferencesNav::Shortcuts => i18n.t("pref_nav_shortcuts", &[]),
+            PreferencesNav::Libraries => i18n.t("pref_nav_libraries", &[]),
+            PreferencesNav::Publish => i18n.t("pref_nav_publish", &[]),
+            PreferencesNav::Image => i18n.t("pref_nav_image", &[]),
+            PreferencesNav::Export => i18n.t("pref_nav_export", &[]),
+            PreferencesNav::Graph => i18n.t("pref_nav_graph", &[]),
+            PreferencesNav::Ai => i18n.t("pref_nav_ai", &[]),
+            PreferencesNav::About => i18n.t("pref_nav_about", &[]),
+        }
+    }
+
+    /// 分区对应图标（来自 rgpui assets）。
+    fn nav_icon(nav: PreferencesNav) -> IconName {
+        match nav {
+            PreferencesNav::Editor => IconName::File,
+            PreferencesNav::Appearance => IconName::LayoutDashboard,
+            PreferencesNav::Theme => IconName::Palette,
+            PreferencesNav::Shortcuts => IconName::Settings2,
+            PreferencesNav::Libraries => IconName::BookOpen,
+            PreferencesNav::Publish => IconName::Globe,
+            PreferencesNav::Image => IconName::GalleryVerticalEnd,
+            PreferencesNav::Export => IconName::ExternalLink,
+            PreferencesNav::Graph => IconName::Network,
+            PreferencesNav::Ai => IconName::Bot,
+            PreferencesNav::About => IconName::Info,
+        }
+    }
+
+    /// 分区导航元素 id。
+    fn nav_element_id(nav: PreferencesNav) -> &'static str {
+        match nav {
+            PreferencesNav::Editor => "preferences-nav-editor",
+            PreferencesNav::Appearance => "preferences-nav-appearance",
+            PreferencesNav::Theme => "preferences-nav-theme",
+            PreferencesNav::Shortcuts => "preferences-nav-shortcuts",
+            PreferencesNav::Libraries => "preferences-nav-libraries",
+            PreferencesNav::Publish => "preferences-nav-publish",
+            PreferencesNav::Image => "preferences-nav-image",
+            PreferencesNav::Export => "preferences-nav-export",
+            PreferencesNav::Graph => "preferences-nav-graph",
+            PreferencesNav::Ai => "preferences-nav-ai",
+            PreferencesNav::About => "preferences-nav-about",
+        }
+    }
+
+    /// 该分区可被搜索匹配的静态文案（分区标题 + 已有设置项标签）。
+    fn nav_search_terms(nav: PreferencesNav, i18n: &crate::i18n::I18nSnapshot) -> Vec<String> {
+        let mut terms = vec![Self::nav_label(nav, i18n)];
+        match nav {
+            PreferencesNav::Editor => {
+                terms.push(i18n.t("pref_startup_label", &[]));
+                terms.push(i18n.t("pref_auto_save", &[]));
+                terms.push(i18n.t("pref_auto_save_delay", &[]));
+                terms.push(i18n.t("pref_link_update_on_move", &[]));
+                terms.push(i18n.t("pref_context_menu", &[]));
+                terms.push(i18n.t("pref_file_association", &[]));
+            }
+            PreferencesNav::Appearance => {
+                terms.push(i18n.t("pref_status_bar_enabled", &[]));
+                terms.push(i18n.t("pref_status_bar_word_count", &[]));
+                terms.push(i18n.t("pref_status_bar_cursor_position", &[]));
+                terms.push(i18n.t("pref_status_bar_sidebar_toggle", &[]));
+                terms.push(i18n.t("pref_status_bar_mode_switch", &[]));
+            }
+            PreferencesNav::Theme => {
+                terms.push(i18n.t("pref_theme_local", &[]));
+            }
+            PreferencesNav::Shortcuts => {
+                terms.push(i18n.t("keys_group_file", &[]));
+                terms.push(i18n.t("keys_group_edit", &[]));
+                terms.push(i18n.t("keys_group_navigation", &[]));
+                terms.push(i18n.t("keys_group_formatting", &[]));
+                terms.push(i18n.t("keys_group_block", &[]));
+                terms.push(i18n.t("keys_group_other", &[]));
+            }
+            PreferencesNav::Image => {
+                terms.push(i18n.t("pref_image_insert_behavior", &[]));
+            }
+            PreferencesNav::Export => {
+                terms.push(i18n.t("pref_export_include_toc", &[]));
+                terms.push(i18n.t("pref_export_theme", &[]));
+            }
+            PreferencesNav::About => {
+                terms.push(i18n.t("pref_update_title", &[]));
+                terms.push(i18n.t("pref_update_mirrors_label", &[]));
+                terms.push(i18n.t("pref_update_use_mirrors", &[]));
+            }
+            PreferencesNav::Libraries
+            | PreferencesNav::Publish
+            | PreferencesNav::Graph
+            | PreferencesNav::Ai => {}
+        }
+        terms
+    }
+
+    /// 当前搜索词是否命中该分区。
+    fn nav_matches_search(&self, nav: PreferencesNav, i18n: &crate::i18n::I18nSnapshot) -> bool {
+        let query = self.search_query.trim();
+        if query.is_empty() {
+            return true;
+        }
+        let query = query.to_lowercase();
+        Self::nav_search_terms(nav, i18n)
+            .into_iter()
+            .any(|term| term.to_lowercase().contains(&query))
+    }
+
+    /// 搜索框变更：更新查询；回车跳到首个匹配分区。
+    fn on_search_input_change(
+        &mut self,
+        _input: &Entity<InputState>,
+        event: &InputEvent,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match event {
+            InputEvent::Change => {
+                self.search_query = self.search_input.read(cx).value().to_string();
+                cx.notify();
+            }
+            InputEvent::PressEnter { .. } => {
+                self.search_query = self.search_input.read(cx).value().to_string();
+                let i18n = cx.global::<I18nManager>().snapshot();
+                if let Some(nav) = PREFERENCES_NAV_ORDER
+                    .iter()
+                    .copied()
+                    .find(|nav| self.nav_matches_search(*nav, &i18n))
+                {
+                    self.set_nav(nav, cx);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Ctrl/Cmd+F 聚焦搜索框。
+    fn on_preferences_key_down(
+        &mut self,
+        event: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let modifiers = event.keystroke.modifiers;
+        let secondary = modifiers.control || modifiers.platform;
+        if secondary
+            && !modifiers.alt
+            && !modifiers.shift
+            && event.keystroke.key.eq_ignore_ascii_case("f")
+        {
+            self.search_input.update(cx, |input, cx| input.focus(window, cx));
+            cx.stop_propagation();
+        }
     }
 }
 
@@ -2805,9 +3048,70 @@ impl Render for PreferencesWindow {
         let theme = rgpui::Theme::global(cx).clone();
         let i18n = cx.global::<I18nManager>().snapshot();
         let d = &ThemeDimensions::DEFAULT;
-        let can_save = self.has_unsaved_changes();
         let window_title = SharedString::from(format!("Inimark - {}", i18n.t("pref_title", &[])));
         window.set_window_title(window_title.as_ref());
+
+        let mut nav_column = div()
+            .w(px(220.0))
+            .flex_shrink_0()
+            .h_full()
+            .p(px(d.dialog_padding))
+            .flex()
+            .flex_col()
+            .gap(px(6.0))
+            .border_r(px(d.dialog_border_width))
+            .border_color(theme.border)
+            .child(div().w_full().child(Input::new(&self.search_input)));
+
+        let mut visible_count = 0usize;
+        for nav in PREFERENCES_NAV_ORDER.iter().copied() {
+            if !self.nav_matches_search(nav, &i18n) {
+                continue;
+            }
+            visible_count += 1;
+            nav_column = nav_column.child(self.nav_item(
+                Self::nav_element_id(nav),
+                Self::nav_icon(nav),
+                Self::nav_label(nav, &i18n),
+                self.nav == nav,
+                nav,
+                cx,
+            ));
+        }
+        if !self.search_query.trim().is_empty() && visible_count == 0 {
+            nav_column = nav_column.child(
+                div()
+                    .w_full()
+                    .pt(px(8.0))
+                    .text_size(px(ThemeTypography::DEFAULT.dialog_body_size * 0.85))
+                    .text_color(theme.muted_foreground)
+                    .child(i18n.t("pref_search_no_results", &[])),
+            );
+        }
+
+        let page = match self.nav {
+            PreferencesNav::Editor => self
+                .render_startup_page(&theme, &i18n, cx)
+                .into_any_element(),
+            PreferencesNav::Appearance => self
+                .render_status_bar_page(&theme, &i18n, cx)
+                .into_any_element(),
+            PreferencesNav::Theme => self.render_theme_page(&theme, &i18n, cx).into_any_element(),
+            PreferencesNav::Shortcuts => self
+                .render_shortcuts_page(&theme, &i18n, cx)
+                .into_any_element(),
+            PreferencesNav::Libraries
+            | PreferencesNav::Publish
+            | PreferencesNav::Graph
+            | PreferencesNav::Ai => Self::render_placeholder_page(&theme, &i18n).into_any_element(),
+            PreferencesNav::Image => self.render_image_page(&theme, &i18n, cx).into_any_element(),
+            PreferencesNav::Export => self
+                .render_export_page(&theme, &i18n, cx)
+                .into_any_element(),
+            PreferencesNav::About => self
+                .render_update_page(window, &theme, &i18n, cx)
+                .into_any_element(),
+        };
 
         let content = div()
             .w_full()
@@ -2816,76 +3120,10 @@ impl Render for PreferencesWindow {
             .flex()
             .key_context("Preferences")
             .track_focus(&self.focus_handle)
+            .on_key_down(cx.listener(Self::on_preferences_key_down))
             .bg(theme.background)
             .text_color(theme.foreground)
-            .child(
-                div()
-                    .w(px(170.0))
-                    .flex_shrink_0()
-                    .h_full()
-                    .p(px(d.dialog_padding))
-                    .flex()
-                    .flex_col()
-                    .gap(px(6.0))
-                    .border_r(px(d.dialog_border_width))
-                    .border_color(theme.border)
-                    .child(self.nav_button(
-                        "preferences-nav-file",
-                        i18n.t("pref_nav_file", &[]),
-                        self.nav == PreferencesNav::File,
-                        &theme,
-                        Self::set_nav_file,
-                        cx,
-                    ))
-                    .child(self.nav_button(
-                        "preferences-nav-theme",
-                        i18n.t("pref_nav_theme", &[]),
-                        self.nav == PreferencesNav::Theme,
-                        &theme,
-                        Self::set_nav_theme,
-                        cx,
-                    ))
-                    .child(self.nav_button(
-                        "preferences-nav-image",
-                        i18n.t("pref_nav_image", &[]),
-                        self.nav == PreferencesNav::Image,
-                        &theme,
-                        Self::set_nav_image,
-                        cx,
-                    ))
-                    .child(self.nav_button(
-                        "preferences-nav-export",
-                        i18n.t("pref_nav_export", &[]),
-                        self.nav == PreferencesNav::Export,
-                        &theme,
-                        Self::set_nav_export,
-                        cx,
-                    ))
-                    .child(self.nav_button(
-                        "preferences-nav-shortcuts",
-                        i18n.t("pref_nav_shortcuts", &[]),
-                        self.nav == PreferencesNav::Shortcuts,
-                        &theme,
-                        Self::set_nav_shortcuts,
-                        cx,
-                    ))
-                    .child(self.nav_button(
-                        "preferences-nav-status-bar",
-                        i18n.t("pref_nav_status_bar", &[]),
-                        self.nav == PreferencesNav::StatusBar,
-                        &theme,
-                        Self::set_nav_status_bar,
-                        cx,
-                    ))
-                    .child(self.nav_button(
-                        "preferences-nav-update",
-                        i18n.t("pref_nav_update", &[]),
-                        self.nav == PreferencesNav::Update,
-                        &theme,
-                        Self::set_nav_update,
-                        cx,
-                    )),
-            )
+            .child(nav_column)
             .child(
                 div()
                     .flex_1()
@@ -2895,50 +3133,7 @@ impl Render for PreferencesWindow {
                     .flex()
                     .flex_col()
                     .gap(px(d.dialog_gap))
-                    .child(match self.nav {
-                        PreferencesNav::File => self
-                            .render_startup_page(&theme, &i18n, cx)
-                            .into_any_element(),
-                        PreferencesNav::Theme => {
-                            self.render_theme_page(&theme, &i18n, cx).into_any_element()
-                        }
-                        PreferencesNav::Image => {
-                            self.render_image_page(&theme, &i18n, cx).into_any_element()
-                        }
-                        PreferencesNav::Export => self
-                            .render_export_page(&theme, &i18n, cx)
-                            .into_any_element(),
-                        PreferencesNav::Shortcuts => self
-                            .render_shortcuts_page(&theme, &i18n, cx)
-                            .into_any_element(),
-                        PreferencesNav::StatusBar => self
-                            .render_status_bar_page(&theme, &i18n, cx)
-                            .into_any_element(),
-                        PreferencesNav::Update => self
-                            .render_update_page(window, &theme, &i18n, cx)
-                            .into_any_element(),
-                    })
-                    .child(
-                        div()
-                            .w_full()
-                            .flex_shrink_0()
-                            .flex()
-                            .justify_end()
-                            .gap(px(d.dialog_button_gap))
-                            .child(
-                                Button::new("preferences-cancel")
-                                    .label(i18n.t("pref_cancel", &[]))
-                                    .secondary()
-                                    .on_click(cx.listener(Self::cancel)),
-                            )
-                            .child(
-                                Button::new("preferences-save")
-                                    .label(i18n.t("pref_save", &[]))
-                                    .primary()
-                                    .disabled(!can_save)
-                                    .on_click(cx.listener(Self::save)),
-                            ),
-                    ),
+                    .child(page),
             );
         // 组件标题栏走流式布局，占据顶部固定高度。
         let root = div()
@@ -3789,7 +3984,7 @@ mod tests {
                     startup_open: StartupOpenPreference::LastOpenedFile,
                     ..AppPreferences::default()
                 };
-                preferences.apply_saved_preferences(saved, window, cx);
+                preferences.apply_saved_preferences(saved, Some(window), cx);
             })
             .expect("preferences window should be updateable");
         cx.run_until_parked();

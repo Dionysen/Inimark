@@ -329,8 +329,6 @@ pub struct ThemeDimensions {
     pub menu_bar_gap: f32,
     /// 标题栏开头品牌文字大小（目标：比窗内菜单大一档、加粗突出）。
     pub titlebar_brand_text_size: f32,
-    /// 标题栏窗内菜单按钮文字大小（目标：比品牌小，比旧默认按钮小）。
-    pub titlebar_menu_text_size: f32,
     /// 布局尺寸 `menu_item_radius`。
     pub menu_item_radius: f32,
     /// 布局尺寸 `table_insert_dialog_width`。
@@ -424,7 +422,6 @@ impl ThemeDimensions {
         dialog_button_gap: 10.0,
         menu_bar_gap: 4.0,
         titlebar_brand_text_size: 14.0,
-        titlebar_menu_text_size: 13.0,
         menu_item_radius: 5.0,
         table_insert_dialog_width: 380.0,
         table_insert_stepper_gap: 8.0,

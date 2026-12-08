@@ -17,6 +17,7 @@ use rgpui::*;
 
 use super::Editor;
 use super::workspace::WorkspaceSelection;
+use crate::components::tool_button;
 use crate::i18n::I18nSnapshot;
 
 /// 侧栏可切换的视图。
@@ -438,12 +439,12 @@ impl Editor {
         };
         let tabs = KnowledgeTab::LEFT_TABS.iter().copied().map(|tab| {
             let label = i18n.t(tab.label_key(), &[]);
-            let button = Button::new(SharedString::from(format!("knowledge-tab-{tab:?}")))
-                .icon(tab.icon())
-                .ghost()
-                .compact()
-                .tooltip(label.clone())
-                .aria_label(label);
+            let button = tool_button(
+                SharedString::from(format!("knowledge-tab-{tab:?}")),
+                tab.icon(),
+            )
+            .tooltip(label.clone())
+            .aria_label(label);
             let button = if tab == active {
                 button.selected(true)
             } else {
@@ -455,10 +456,7 @@ impl Editor {
         });
 
         let collapse_label = i18n.t("workspace_collapse_sidebar", &[]);
-        let collapse = Button::new("knowledge-sidebar-collapse")
-            .icon(IconName::PanelLeftClose)
-            .ghost()
-            .compact()
+        let collapse = tool_button("knowledge-sidebar-collapse", IconName::PanelLeftClose)
             .tooltip(collapse_label.clone())
             .aria_label(collapse_label)
             .on_click(cx.listener(|this, _, window, cx| {

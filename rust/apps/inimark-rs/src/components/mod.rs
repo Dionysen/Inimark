@@ -25,10 +25,12 @@ pub(crate) mod latex;
 pub(crate) mod markdown;
 pub(crate) mod mermaid;
 mod svg_cache;
+mod tool_button;
 
 pub use crate::editor::Editor;
 pub use actions::*;
 pub use block::*;
+pub(crate) use tool_button::tool_button;
 #[allow(unused_imports)]
 pub(crate) use latex::*;
 #[allow(unused_imports)]

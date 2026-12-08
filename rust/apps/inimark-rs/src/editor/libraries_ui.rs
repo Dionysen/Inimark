@@ -7,6 +7,7 @@ use rgpui::*;
 
 use super::{Editor, PendingLibraryAction};
 use crate::components::OpenFolder;
+use crate::components::tool_button;
 use crate::config::library_id_from_path;
 use crate::i18n::I18nSnapshot;
 
@@ -112,10 +113,7 @@ impl Editor {
                 menu
             });
 
-        let settings = Button::new("workspace-library-settings")
-            .icon(IconName::Settings)
-            .ghost()
-            .compact()
+        let settings = tool_button("workspace-library-settings", IconName::Settings)
             .tooltip(settings_label.clone())
             .aria_label(settings_label)
             .on_click(|_, _, cx| {

@@ -14,6 +14,7 @@ use rgpui::tree::{Tree, TreeEntry, TreeEvent, TreeItem, TreeState};
 use rgpui::*;
 
 use super::{BlockKind, Editor, PendingReveal, SelectionUndoSnapshot};
+use crate::components::tool_button;
 use crate::i18n::I18nSnapshot;
 use crate::theme::{ThemeDimensions, ThemeTypography};
 
@@ -23,6 +24,11 @@ const WORKSPACE_MAX_WIDTH: f32 = 360.0;
 /// 用户拖拽时允许的宽度范围（比自动档更宽，窄屏/宽屏都可用）。
 pub(super) const WORKSPACE_PANEL_RESIZE_MIN_WIDTH: f32 = 180.0;
 pub(super) const WORKSPACE_PANEL_RESIZE_MAX_WIDTH: f32 = 560.0;
+
+/// 侧栏顶栏空白区拖窗状态（对齐 rgpui `TitleBar` 的 should_move 状态机）。
+struct SidebarTitlebarDrag {
+    should_move: bool,
+}
 /// 左侧拖拽分隔条宽度（与渲染处的热区保持一致）。
 const WORKSPACE_RESIZE_HANDLE_WIDTH: f32 = 8.0;
 /// 左右两块面板同时打开时，正文至少要留出的宽度。
@@ -2248,10 +2254,7 @@ impl Editor {
             .justify_center()
             .gap(px(2.0))
             .child(
-                Button::new("workspace-new-file")
-                    .icon(IconName::File)
-                    .ghost()
-                    .compact()
+                tool_button("workspace-new-file", IconName::File)
                     .tooltip(new_file.clone())
                     .aria_label(new_file)
                     .on_click(cx.listener(|this, _, window, cx| {
@@ -2261,10 +2264,7 @@ impl Editor {
                     })),
             )
             .child(
-                Button::new("workspace-new-folder")
-                    .icon(IconName::Folder)
-                    .ghost()
-                    .compact()
+                tool_button("workspace-new-folder", IconName::Folder)
                     .tooltip(new_folder.clone())
                     .aria_label(new_folder)
                     .on_click(cx.listener(|this, _, window, cx| {
@@ -2274,10 +2274,7 @@ impl Editor {
                     })),
             )
             .child(
-                Button::new("workspace-sort")
-                    .icon(IconName::SortAscending)
-                    .ghost()
-                    .compact()
+                tool_button("workspace-sort", IconName::SortAscending)
                     .tooltip(sort_label.clone())
                     .aria_label(sort_label)
                     .dropdown_menu(move |menu, _, _| {
@@ -2298,10 +2295,7 @@ impl Editor {
                     }),
             )
             .child(
-                Button::new("workspace-locate-file")
-                    .icon(IconName::Map)
-                    .ghost()
-                    .compact()
+                tool_button("workspace-locate-file", IconName::Map)
                     .tooltip(locate.clone())
                     .aria_label(locate)
                     .on_click(cx.listener(|this, _, _, cx| {
@@ -2309,10 +2303,7 @@ impl Editor {
                     })),
             )
             .child(
-                Button::new("workspace-collapse-expand")
-                    .icon(collapse_icon)
-                    .ghost()
-                    .compact()
+                tool_button("workspace-collapse-expand", collapse_icon)
                     .tooltip(collapse_expand.clone())
                     .aria_label(collapse_expand)
                     .on_click(cx.listener(|this, _, _, cx| {
@@ -2338,23 +2329,23 @@ impl Editor {
             i18n.t("knowledge_bookmark_add", &[])
         };
         let unavailable = i18n.t("workspace_toolbar_unavailable", &[]);
-        let star = Button::new("knowledge-bookmark-toggle")
-            .icon(if bookmarked {
+        let star = tool_button(
+            "knowledge-bookmark-toggle",
+            if bookmarked {
                 IconName::StarFill
             } else {
                 IconName::Star
-            })
-            .ghost()
-            .compact()
-            .tooltip(toggle_label.clone())
-            .aria_label(toggle_label)
-            .disabled(!can_toggle)
-            .on_click(cx.listener(|this, _, _, cx| {
-                if let Some(relative) = this.knowledge_relative_path() {
-                    this.knowledge.toggle_bookmark(&relative);
-                    cx.notify();
-                }
-            }));
+            },
+        )
+        .tooltip(toggle_label.clone())
+        .aria_label(toggle_label)
+        .disabled(!can_toggle)
+        .on_click(cx.listener(|this, _, _, cx| {
+            if let Some(relative) = this.knowledge_relative_path() {
+                this.knowledge.toggle_bookmark(&relative);
+                cx.notify();
+            }
+        }));
 
         h_flex()
             .w_full()
@@ -2363,37 +2354,25 @@ impl Editor {
             .gap(px(2.0))
             .child(star)
             .child(
-                Button::new("knowledge-bookmark-new-group")
-                    .icon(IconName::Folder)
-                    .ghost()
-                    .compact()
+                tool_button("knowledge-bookmark-new-group", IconName::Folder)
                     .tooltip(unavailable.clone())
                     .aria_label(unavailable.clone())
                     .disabled(true),
             )
             .child(
-                Button::new("knowledge-bookmark-sort")
-                    .icon(IconName::SortAscending)
-                    .ghost()
-                    .compact()
+                tool_button("knowledge-bookmark-sort", IconName::SortAscending)
                     .tooltip(unavailable.clone())
                     .aria_label(unavailable.clone())
                     .disabled(true),
             )
             .child(
-                Button::new("knowledge-bookmark-locate")
-                    .icon(IconName::Map)
-                    .ghost()
-                    .compact()
+                tool_button("knowledge-bookmark-locate", IconName::Map)
                     .tooltip(unavailable.clone())
                     .aria_label(unavailable.clone())
                     .disabled(true),
             )
             .child(
-                Button::new("knowledge-bookmark-collapse")
-                    .icon(IconName::ChevronDown)
-                    .ghost()
-                    .compact()
+                tool_button("knowledge-bookmark-collapse", IconName::ChevronDown)
                     .tooltip(unavailable.clone())
                     .aria_label(unavailable)
                     .disabled(true),
@@ -2406,14 +2385,13 @@ impl Editor {
         theme: &Theme,
         i18n: &I18nSnapshot,
         panel_width: f32,
-        _window: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         if !self.workspace.is_open {
             return None;
         }
 
-        let d = &ThemeDimensions::DEFAULT;
         let search_open = self.workspace.search.is_some();
         let body = if search_open {
             self.render_workspace_search_view(theme, i18n, cx)
@@ -2452,10 +2430,7 @@ impl Editor {
         let toolbar = if search_open {
             // 搜索视图只保留关闭；其余控件在搜索面板体内。
             h_flex().w_full().items_center().justify_end().child(
-                Button::new("workspace-search-close")
-                    .icon(IconName::Close)
-                    .ghost()
-                    .compact()
+                tool_button("workspace-search-close", IconName::Close)
                     .tooltip(i18n.t("workspace_search_close", &[]))
                     .aria_label(i18n.t("workspace_search_close", &[]))
                     .on_click(cx.listener(|this, _, _, cx| this.close_workspace_search(cx))),
@@ -2470,6 +2445,14 @@ impl Editor {
         };
 
         let library_dock = self.render_library_dock(theme, i18n, cx);
+
+        // 空白区可拖窗 / 双击缩放；Tab 等子 hitbox 在最上层时不抢成 Drag（同 TitleBar）。
+        let title_drag = window.use_state(cx, |_, _| SidebarTitlebarDrag {
+            should_move: false,
+        });
+        let is_windows = cfg!(target_os = "windows");
+        let is_linux = cfg!(target_os = "linux");
+        let is_macos = cfg!(target_os = "macos");
 
         Some(
             div()
@@ -2490,11 +2473,39 @@ impl Editor {
                         .flex_shrink_0()
                         .items_center()
                         .px(px(8.0))
-                        .when(cfg!(target_os = "macos"), |this| {
+                        .when(is_macos, |this| {
                             this.pl(rgpui::title_bar::TITLE_BAR_LEFT_PADDING)
                         })
-                        .border_b(px(d.dialog_border_width))
-                        .border_color(theme.border)
+                        .when(is_windows, |this| {
+                            this.window_control_area(WindowControlArea::Drag)
+                        })
+                        .on_mouse_down_out(window.listener_for(&title_drag, |state, _, _, _| {
+                            state.should_move = false;
+                        }))
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            window.listener_for(&title_drag, |state, _, _, _| {
+                                state.should_move = true;
+                            }),
+                        )
+                        .on_mouse_up(
+                            MouseButton::Left,
+                            window.listener_for(&title_drag, |state, _, _, _| {
+                                state.should_move = false;
+                            }),
+                        )
+                        .on_mouse_move(window.listener_for(&title_drag, |state, _, window, _| {
+                            if state.should_move {
+                                state.should_move = false;
+                                window.start_window_move();
+                            }
+                        }))
+                        .when(is_linux, |this| {
+                            this.on_double_click(|_, window, _| window.zoom_window())
+                        })
+                        .when(is_macos, |this| {
+                            this.on_double_click(|_, window, _| window.titlebar_double_click())
+                        })
                         .child(header_tabs),
                 )
                 .child(

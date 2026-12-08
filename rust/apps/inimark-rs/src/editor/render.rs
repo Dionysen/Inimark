@@ -9,7 +9,8 @@ use rgpui::*;
 use super::{Editor, MountedRow};
 use crate::components::CalloutVariant;
 use crate::components::{
-    Block, BlockKind, FloatingHtmlImage, HtmlImageAlign, NoRecentFiles, update_entity_forgiving,
+    Block, BlockKind, FloatingHtmlImage, HtmlImageAlign, NoRecentFiles, tool_button,
+    update_entity_forgiving,
 };
 use crate::i18n::{I18nManager, I18nSnapshot};
 use crate::theme::{ThemeDimensions, ThemeTypography};
@@ -1782,7 +1783,8 @@ impl Render for Editor {
         let is_resizing_workspace = self.workspace.resize_drag.is_some();
         let sidebar_open = self.workspace.is_open;
         // 沉浸式：TitleBar 只挂在编辑列顶，与侧栏顶栏并排；不再画 in-window File/Edit。
-        let mut titlebar = TitleBar::new();
+        // 背景与编辑区同色，并去掉底部分隔线（覆盖 rgpui 默认 border_b_1）。
+        let mut titlebar = TitleBar::new().bg(theme.background).border_b(px(0.0));
         // 侧栏开时红绿灯叠在侧栏上，编辑列标题栏不再预留 80px；关侧栏时保留默认垫宽。
         if sidebar_open && cfg!(target_os = "macos") {
             titlebar = titlebar.pl(px(12.));
@@ -1801,10 +1803,7 @@ impl Render for Editor {
                 .min_w(px(0.0))
                 .items_center()
                 .child(
-                    Button::new("titlebar-expand-sidebar")
-                        .icon(IconName::PanelLeftOpen)
-                        .ghost()
-                        .compact()
+                    tool_button("titlebar-expand-sidebar", IconName::PanelLeftOpen)
                         .tooltip(expand_label.clone())
                         .aria_label(expand_label)
                         .on_click(cx.listener(|this, _, window, cx| {
