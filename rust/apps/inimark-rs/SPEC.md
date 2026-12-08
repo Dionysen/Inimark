@@ -49,3 +49,4 @@ depends-on:
 - 沉浸式布局：`TitleBar` 只挂编辑列顶（与侧栏顶栏 `TITLE_BAR_HEIGHT` 并排）；背景用 `theme.background` 与编辑区同色；顶栏底边不分隔线（TitleBar 覆盖掉 rgpui 默认 `border_b_1`，侧栏顶栏亦不画底边）。不再绘制窗内 File/Edit（macOS 仍用原生菜单栏）。侧栏开时 macOS 编辑列左垫约 12px，避免与叠在侧栏上的红绿灯双重预留。
 - 侧栏顶栏空白区具备标题栏拖窗：对齐 rgpui `TitleBar`（Windows `WindowControlArea::Drag` + 各平台 mousedown/move `start_window_move`；Linux/macOS 双击 zoom / titlebar_double_click）。顶栏按钮 hitbox 在上层，点击不被拖窗吞掉；侧栏顶栏底色仍跟侧栏 popover。
 - 文首 YAML front matter 渲染为可编辑 `FrontMatter` 块（对齐 Web `<yaml-block>`），不是 Obsidian 键值表单；无闭合 `---` 仍为分隔线。
+- 代码块语言输入：聚焦时叠在代码面板内容区右下角（零高度锚点 + absolute），不预留块外 padding，避免激活时把后续块挤下一行；可短暂盖住末行。与 Web（`position:fixed` 浮在块外下方）不同。

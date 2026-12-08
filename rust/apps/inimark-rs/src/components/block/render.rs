@@ -2929,7 +2929,89 @@ impl Render for Block {
                             !suggestion.eq_ignore_ascii_case(self.code_language_text())
                         })
                         .map(SharedString::from);
-                let code_panel = focused_base
+                // 语言框：挂在代码面板内容末尾的零高度锚点上绝对叠放，不预留布局高度，
+                // 避免外层 relative+bottom 被拉伸到窗口底，也避免 pb 把后续块挤下去。
+                let language_overlay = if show_language_input {
+                    Some(
+                        div()
+                            .w_full()
+                            .h(px(0.0))
+                            .relative()
+                            .child(
+                                div()
+                                    .absolute()
+                                    .right(px(d.code_language_input_gap))
+                                    .bottom(px(d.code_language_input_gap))
+                                    .occlude()
+                                    .key_context(EDITOR_KEY_CONTEXT)
+                                    .track_focus(&self.code_language_focus_handle)
+                                    .on_action(cx.listener(Self::on_code_language_newline))
+                                    .on_action(cx.listener(Self::on_code_language_dismiss))
+                                    .on_action(cx.listener(Self::on_code_language_delete_back))
+                                    .on_action(cx.listener(Self::on_code_language_delete))
+                                    .on_action(cx.listener(Self::on_code_language_focus_content))
+                                    .on_action(cx.listener(Self::on_code_language_focus_next))
+                                    .on_action(cx.listener(Self::on_code_language_move_left))
+                                    .on_action(cx.listener(Self::on_code_language_move_right))
+                                    .on_action(cx.listener(Self::on_code_language_home))
+                                    .on_action(cx.listener(Self::on_code_language_end))
+                                    .on_action(cx.listener(Self::on_code_language_select_left))
+                                    .on_action(cx.listener(Self::on_code_language_select_right))
+                                    .on_action(cx.listener(Self::on_code_language_select_all))
+                                    .on_action(cx.listener(Self::on_code_language_copy))
+                                    .on_action(cx.listener(Self::on_code_language_cut))
+                                    .on_action(cx.listener(Self::on_code_language_paste))
+                                    .on_action(cx.listener(Self::on_code_language_indent))
+                                    .on_action(cx.listener(Self::on_code_language_outdent))
+                                    .on_mouse_down(
+                                        MouseButton::Left,
+                                        cx.listener(Self::on_code_language_mouse_down),
+                                    )
+                                    .on_mouse_up(
+                                        MouseButton::Left,
+                                        cx.listener(Self::on_code_language_mouse_up),
+                                    )
+                                    .on_mouse_up_out(
+                                        MouseButton::Left,
+                                        cx.listener(Self::on_code_language_mouse_up_out),
+                                    )
+                                    .on_mouse_move(cx.listener(Self::on_code_language_mouse_move))
+                                    .w(px(d.code_language_input_width))
+                                    .px(px(d.code_language_input_padding_x))
+                                    .py(px(d.code_language_input_padding_y))
+                                    .rounded(px(d.code_language_input_radius))
+                                    .border(px(d.code_language_input_border_width))
+                                    .border_color(theme.border)
+                                    .bg(theme.input)
+                                    .text_size(px((t.code_size - 1.0).max(10.0)))
+                                    .text_color(theme.foreground)
+                                    .cursor(CursorStyle::IBeam)
+                                    .child(CodeLanguageBarElement::new(
+                                        cx.entity(),
+                                        language_placeholder,
+                                    ))
+                                    .when_some(language_suggestion, |this, suggestion| {
+                                        this.child(
+                                            div().w_full().mt(px(2.0)).child(
+                                                Button::new(format!(
+                                                    "code-language-suggestion-{}",
+                                                    self.record.id
+                                                ))
+                                                .label(suggestion)
+                                                .ghost()
+                                                .compact()
+                                                .on_click(cx.listener(
+                                                    Self::on_code_language_accept_suggestion,
+                                                )),
+                                            ),
+                                        )
+                                    }),
+                            ),
+                    )
+                } else {
+                    None
+                };
+                let code_element = focused_base
                     .bg(theme.muted)
                     .rounded_sm()
                     .pl(px(d.code_block_padding_x))
@@ -2944,98 +3026,9 @@ impl Render for Block {
                             .min_w(px(0.0))
                             .w_full()
                             .child(TextBlockElement::new(cx.entity(), is_placeholder)),
-                    );
-
-                let code_element = if show_language_input {
-                    let input_height = d.code_language_input_height
-                        + d.code_language_input_padding_y * 2.0
-                        + d.code_language_input_border_width * 2.0;
-                    let suggestion_height = if language_suggestion.is_some() {
-                        20.0
-                    } else {
-                        0.0
-                    };
-                    div()
-                        .w_full()
-                        .relative()
-                        .pb(px(input_height
-                            + d.code_language_input_gap
-                            + suggestion_height))
-                        .child(code_panel)
-                        .child(
-                            div()
-                                .absolute()
-                                .right(px(d.code_language_input_gap))
-                                .bottom(px(0.0))
-                                .occlude()
-                                .key_context(EDITOR_KEY_CONTEXT)
-                                .track_focus(&self.code_language_focus_handle)
-                                .on_action(cx.listener(Self::on_code_language_newline))
-                                .on_action(cx.listener(Self::on_code_language_dismiss))
-                                .on_action(cx.listener(Self::on_code_language_delete_back))
-                                .on_action(cx.listener(Self::on_code_language_delete))
-                                .on_action(cx.listener(Self::on_code_language_focus_content))
-                                .on_action(cx.listener(Self::on_code_language_focus_next))
-                                .on_action(cx.listener(Self::on_code_language_move_left))
-                                .on_action(cx.listener(Self::on_code_language_move_right))
-                                .on_action(cx.listener(Self::on_code_language_home))
-                                .on_action(cx.listener(Self::on_code_language_end))
-                                .on_action(cx.listener(Self::on_code_language_select_left))
-                                .on_action(cx.listener(Self::on_code_language_select_right))
-                                .on_action(cx.listener(Self::on_code_language_select_all))
-                                .on_action(cx.listener(Self::on_code_language_copy))
-                                .on_action(cx.listener(Self::on_code_language_cut))
-                                .on_action(cx.listener(Self::on_code_language_paste))
-                                .on_action(cx.listener(Self::on_code_language_indent))
-                                .on_action(cx.listener(Self::on_code_language_outdent))
-                                .on_mouse_down(
-                                    MouseButton::Left,
-                                    cx.listener(Self::on_code_language_mouse_down),
-                                )
-                                .on_mouse_up(
-                                    MouseButton::Left,
-                                    cx.listener(Self::on_code_language_mouse_up),
-                                )
-                                .on_mouse_up_out(
-                                    MouseButton::Left,
-                                    cx.listener(Self::on_code_language_mouse_up_out),
-                                )
-                                .on_mouse_move(cx.listener(Self::on_code_language_mouse_move))
-                                .w(px(d.code_language_input_width))
-                                .px(px(d.code_language_input_padding_x))
-                                .py(px(d.code_language_input_padding_y))
-                                .rounded(px(d.code_language_input_radius))
-                                .border(px(d.code_language_input_border_width))
-                                .border_color(theme.border)
-                                .bg(theme.input)
-                                .text_size(px((t.code_size - 1.0).max(10.0)))
-                                .text_color(theme.foreground)
-                                .cursor(CursorStyle::IBeam)
-                                .child(CodeLanguageBarElement::new(
-                                    cx.entity(),
-                                    language_placeholder,
-                                ))
-                                .when_some(language_suggestion, |this, suggestion| {
-                                    this.child(
-                                        div().w_full().mt(px(2.0)).child(
-                                            Button::new(format!(
-                                                "code-language-suggestion-{}",
-                                                self.record.id
-                                            ))
-                                            .label(suggestion)
-                                            .ghost()
-                                            .compact()
-                                            .on_click(cx.listener(
-                                                Self::on_code_language_accept_suggestion,
-                                            )),
-                                        ),
-                                    )
-                                }),
-                        )
-                        .into_any_element()
-                } else {
-                    code_panel.into_any_element()
-                };
+                    )
+                    .children(language_overlay)
+                    .into_any_element();
                 if is_mermaid_language {
                     let source = format!("```mermaid\n{}\n```", self.rendered_text());
                     let rendered = self.render_mermaid_source(&source, &theme, &i18n, window);
@@ -4093,11 +4086,24 @@ mod tests {
             )
         });
         assert!(language_bounds.left() > text_bounds.left());
-        assert!(language_bounds.top() > text_bounds.bottom());
-        let right_gap = f32::from(language_bounds.right() - text_bounds.right());
+        // 叠在代码面板内右下角：顶边应低于代码区顶边，底边不超过代码区底边（含小容差）。
         assert!(
-            right_gap.abs() <= 12.0,
-            "expected language input to sit near the code block right edge; right_gap={right_gap}, text_bounds={text_bounds:?}, language_bounds={language_bounds:?}"
+            language_bounds.top() > text_bounds.top(),
+            "expected language input inside code panel vertically; text_bounds={text_bounds:?}, language_bounds={language_bounds:?}"
+        );
+        assert!(
+            language_bounds.bottom() <= text_bounds.bottom() + px(12.0),
+            "expected language input not to sit below the code panel; text_bounds={text_bounds:?}, language_bounds={language_bounds:?}"
+        );
+        assert!(
+            language_bounds.top() < text_bounds.bottom(),
+            "expected language input to overlap the code panel bottom, not reserve a row below; text_bounds={text_bounds:?}, language_bounds={language_bounds:?}"
+        );
+        // code_language_last_bounds 是输入框内层文字区；外层还有 padding/border/gap，允许更大内缩。
+        let inset_from_right = f32::from(text_bounds.right() - language_bounds.right());
+        assert!(
+            inset_from_right >= 0.0 && inset_from_right <= 40.0,
+            "expected language input inset near the code block right edge; inset_from_right={inset_from_right}, text_bounds={text_bounds:?}, language_bounds={language_bounds:?}"
         );
         assert!(language_bounds.size.width <= px(156.0));
     }
