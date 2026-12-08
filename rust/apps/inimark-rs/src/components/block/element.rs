@@ -688,9 +688,10 @@ impl Element for CodeLanguageBarElement {
         window: &mut Window,
         cx: &mut App,
     ) -> (LayoutId, Self::RequestLayoutState) {
+        let dims = ThemeDimensions::get(cx);
         let mut style = Style::default();
         style.size.width = relative(1.).into();
-        style.size.height = px(ThemeDimensions::DEFAULT.code_language_input_height)
+        style.size.height = px(dims.code_language_input_height)
             .max(window.line_height())
             .into();
         (window.request_layout(style, [], cx), ())
@@ -707,6 +708,7 @@ impl Element for CodeLanguageBarElement {
         cx: &mut App,
     ) -> Self::PrepaintState {
         let theme = rgpui::Theme::global(cx).clone();
+        let dims = ThemeDimensions::get(cx);
         let input = self.input.read(cx);
         let content = input.code_language_text().to_string();
         let is_placeholder = content.is_empty();
@@ -746,7 +748,7 @@ impl Element for CodeLanguageBarElement {
                     len: marked_range.end - marked_range.start,
                     underline: Some(UnderlineStyle {
                         color: Some(run_color),
-                        thickness: px(ThemeDimensions::DEFAULT.underline_thickness),
+                        thickness: px(dims.underline_thickness),
                         wavy: false,
                     }),
                     ..base_run.clone()
@@ -788,7 +790,7 @@ impl Element for CodeLanguageBarElement {
             Some(fill(
                 Bounds::new(
                     point(bounds.left() + cursor_x, bounds.top()),
-                    size(px(ThemeDimensions::DEFAULT.cursor_width), line_height),
+                    size(px(dims.cursor_width), line_height),
                 ),
                 cursor_color,
             ))
@@ -965,13 +967,14 @@ impl Element for TextBlockElement {
             strikethrough: None,
         };
 
+        let dims = ThemeDimensions::get(cx);
         let runs: Vec<TextRun> = if !is_placeholder {
             if input.kind().is_code_block() {
                 build_code_text_runs(
                     input,
                     &rendered_text,
                     &run,
-                    px(ThemeDimensions::DEFAULT.underline_thickness),
+                    px(dims.underline_thickness),
                     &theme,
                 )
             } else {
@@ -979,7 +982,7 @@ impl Element for TextBlockElement {
                     input,
                     &rendered_text,
                     &run,
-                    px(ThemeDimensions::DEFAULT.underline_thickness),
+                    px(dims.underline_thickness),
                     theme.link,
                     theme.muted,
                     show_inline_code_backgrounds,
@@ -1105,13 +1108,14 @@ impl Element for TextBlockElement {
             Vec::new()
         };
 
+        let dims = ThemeDimensions::get(cx);
         let caret_opacity = input.caret_opacity();
         let cursor_color = {
             let mut c = theme.caret;
             c.a *= caret_opacity;
             c
         };
-        let cursor_width = ThemeDimensions::DEFAULT.cursor_width;
+        let cursor_width = dims.cursor_width;
         let selection_color = theme.selection;
         let text_align = input.text_align();
 
@@ -1174,9 +1178,9 @@ impl Element for TextBlockElement {
         if show_inline_code_backgrounds && !self.is_placeholder {
             let text = input.rendered_text();
             let code_color = theme.muted;
-            let pad_x = px(ThemeDimensions::DEFAULT.code_bg_pad_x);
-            let pad_y = px(ThemeDimensions::DEFAULT.code_bg_pad_y);
-            let radius = px(ThemeDimensions::DEFAULT.code_bg_radius);
+            let pad_x = px(dims.code_bg_pad_x);
+            let pad_y = px(dims.code_bg_pad_y);
+            let radius = px(dims.code_bg_radius);
             for span in input.inline_spans() {
                 if !span.style.code || span.range.is_empty() {
                     continue;

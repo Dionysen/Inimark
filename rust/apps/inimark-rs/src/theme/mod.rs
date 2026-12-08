@@ -1,16 +1,25 @@
-//! 编辑器布局与主题选择（基于 rgpui 通用主题）。
+//! 编辑器布局与主题选择。
 //!
-//! 颜色全部直接使用 rgpui `Theme` 调色板（`theme.colors.X`
-//! 经 `Deref` 可直接写作 `theme.X`）；本模块只保留组件
-//! 没有对应项的布局尺寸与字排（转为常量），
-//! 以及明/暗两套内置主题的选择与切换。
+//! **真源**是对齐 Web 的 Inimark 主题变量表（`--*`），见 [`tokens`]。
+//! 切换/导入主题时：变量 → 刷新可切换的 [`ThemeDimensions`]，并映射进 rgpui
+//! `Theme` 供控件使用。主题包格式为 `inimark-theme-pack` v2（见 [`pack`]）。
 
+mod pack;
+mod tokens;
+
+pub use pack::export_pack_from_variables;
+pub use tokens::{ActiveThemeState, ThemeVariableMap, chrome_px, markdown_color};
+
+use std::collections::BTreeMap;
 use std::path::Path;
 
 use anyhow::bail;
-use rgpui::{App, Font, FontFallbacks, FontWeight, Theme, ThemeMode, ThemeRegistry, font};
+use rgpui::{App, Font, FontFallbacks, FontWeight, Global, Theme, ThemeMode, font};
 
 use crate::config::{InimarkConfigDirs, sanitize_config_stem};
+
+use pack::{ParsedThemeDocument, StoredThemeManifest, parse_theme_document, write_json};
+use tokens::apply_variable_map;
 
 /// 深色内置主题标识（兼容旧存用户配置）。
 pub const THEME_ID_DARK: &str = "inimark";
@@ -54,38 +63,49 @@ fn is_builtin_theme_id(theme_id: &str) -> bool {
     theme_id == THEME_ID_DARK || theme_id == THEME_ID_LIGHT
 }
 
-/// 当前生效主题的标识：自定义主题返回注册表中的主题名。
+/// 已导入的自定义主题清单（按名索引）。
+#[derive(Debug, Default, Clone)]
+struct CustomThemeIndex {
+    themes: BTreeMap<String, StoredThemeManifest>,
+}
+
+impl Global for CustomThemeIndex {}
+
+fn custom_theme_index(cx: &mut App) -> &mut CustomThemeIndex {
+    if !cx.has_global::<CustomThemeIndex>() {
+        cx.set_global(CustomThemeIndex::default());
+    }
+    cx.global_mut::<CustomThemeIndex>()
+}
+
+/// 当前生效主题标识（优先读 ActiveThemeState）。
 pub fn active_theme_id(cx: &App) -> String {
-    let theme = Theme::global(cx);
-    let active = if theme.is_dark() {
-        &theme.dark_theme
+    if let Some(state) = ActiveThemeState::try_get(cx) {
+        return state.id.clone();
+    }
+    if Theme::global(cx).is_dark() {
+        THEME_ID_DARK.to_string()
     } else {
-        &theme.light_theme
-    };
-    if active.is_default {
-        (if theme.is_dark() {
-            THEME_ID_DARK
-        } else {
-            THEME_ID_LIGHT
-        })
-        .to_string()
-    } else {
-        active.name.to_string()
+        THEME_ID_LIGHT.to_string()
     }
 }
 
 /// 返回主题目录：内置两套 + 已导入的自定义主题（按名称排序）。
 pub fn available_theme_catalog(cx: &App) -> Vec<ThemeCatalogEntry> {
     let mut catalog = bundled_theme_catalog();
-    let mut custom: Vec<ThemeCatalogEntry> = ThemeRegistry::global(cx)
-        .sorted_themes()
-        .into_iter()
-        .filter(|config| !config.is_default && !is_builtin_theme_id(config.name.as_str()))
-        .map(|config| ThemeCatalogEntry {
-            id: config.name.to_string(),
-            name: config.name.to_string(),
+    let mut custom: Vec<ThemeCatalogEntry> = cx
+        .try_global::<CustomThemeIndex>()
+        .map(|index| {
+            index
+                .themes
+                .values()
+                .map(|manifest| ThemeCatalogEntry {
+                    id: manifest.name.clone(),
+                    name: manifest.name.clone(),
+                })
+                .collect()
         })
-        .collect();
+        .unwrap_or_default();
     custom.sort_by(|left, right| left.name.cmp(&right.name).then(left.id.cmp(&right.id)));
     catalog.extend(custom);
     catalog
@@ -94,18 +114,45 @@ pub fn available_theme_catalog(cx: &App) -> Vec<ThemeCatalogEntry> {
 /// 把配置中的主题安装到全局状态（先恢复已导入的主题包，再应用保存的标识）。
 pub fn init(cx: &mut App, theme_id: &str) {
     rgpui::theme::init(cx);
+    ActiveThemeState::ensure(cx);
     load_persisted_theme_configs(cx);
-    set_theme_by_id(cx, theme_id);
+    if !set_theme_by_id(cx, theme_id) {
+        let _ = set_theme_by_id(cx, THEME_ID_LIGHT);
+    }
 }
 
-/// 按标识切换主题：内置走明暗模式，自定义包走注册表按名称应用；未知标识返回 `false`。
+/// 按标识切换主题：内置走明暗 + 内置变量；自定义走变量清单。
 pub fn set_theme_by_id(cx: &mut App, theme_id: &str) -> bool {
     if is_builtin_theme_id(theme_id) {
-        Theme::change(theme_mode_for_id(theme_id), None, cx);
-    } else if !Theme::apply_named(theme_id, None, cx) {
-        return false;
+        let mode = theme_mode_for_id(theme_id);
+        Theme::change(mode, None, cx);
+        let variables = if mode.is_dark() {
+            ThemeVariableMap::builtin_dark()
+        } else {
+            ThemeVariableMap::builtin_light()
+        };
+        apply_variable_map(cx, theme_id, variables);
+        Theme::sync_scrollbar_appearance(cx);
+        return true;
     }
-    // 同步滚动条外观，与组件初始化保持一致。
+
+    let Some(manifest) = cx
+        .try_global::<CustomThemeIndex>()
+        .and_then(|index| index.themes.get(theme_id).cloned())
+    else {
+        return false;
+    };
+    let dark = manifest.is_dark();
+    Theme::change(
+        if dark {
+            ThemeMode::Dark
+        } else {
+            ThemeMode::Light
+        },
+        None,
+        cx,
+    );
+    apply_variable_map(cx, theme_id, manifest.variable_map());
     Theme::sync_scrollbar_appearance(cx);
     true
 }
@@ -136,7 +183,20 @@ fn load_persisted_theme_configs_from_dirs(cx: &mut App, dirs: &InimarkConfigDirs
         let Ok(content) = std::fs::read_to_string(&path) else {
             continue;
         };
-        let _ = ThemeRegistry::global_mut(cx).load_themes_from_str(&content);
+        let Ok(parsed) = parse_theme_document(&content) else {
+            continue;
+        };
+        register_parsed_themes(cx, &parsed);
+    }
+}
+
+fn register_parsed_themes(cx: &mut App, parsed: &ParsedThemeDocument) {
+    let index = custom_theme_index(cx);
+    for manifest in parsed.app_manifests() {
+        if is_builtin_theme_id(&manifest.name) {
+            continue;
+        }
+        index.themes.insert(manifest.name.clone(), manifest);
     }
 }
 
@@ -146,34 +206,37 @@ pub fn load_theme_config(cx: &mut App, path: impl AsRef<Path>) -> anyhow::Result
     import_theme_config_with_dirs(cx, path, &dirs)
 }
 
-/// 用指定目录集导入用户主题包。
+/// 用指定目录集导入用户主题包（v2 / 单主题清单 / 旧 ThemeSet）。
 fn import_theme_config_with_dirs(
     cx: &mut App,
     path: impl AsRef<Path>,
     dirs: &InimarkConfigDirs,
 ) -> anyhow::Result<Vec<String>> {
     let content = std::fs::read_to_string(path.as_ref())?;
-    let theme_set: rgpui::ThemeSet = serde_json::from_str(&content)?;
-    if theme_set.themes.is_empty() {
+    let parsed = parse_theme_document(&content)?;
+    let manifests = parsed.app_manifests();
+    if manifests.is_empty() {
         bail!(
             "theme pack '{}' contains no themes",
             path.as_ref().display()
         );
     }
-    ThemeRegistry::global_mut(cx).load_themes_from_str(&content)?;
-    let stem = if theme_set.name.is_empty() {
-        theme_set.themes[0].name.to_string()
-    } else {
-        theme_set.name.to_string()
-    };
-    let file_name = format!("{}.json", sanitize_config_stem(&stem));
     let themes_dir = dirs.themes_dir();
-    crate::atomic_file::write_text(&themes_dir.join(file_name), &content)?;
-    Ok(theme_set
-        .themes
-        .iter()
-        .map(|theme| theme.name.to_string())
-        .collect())
+    let mut names = Vec::new();
+    for manifest in &manifests {
+        let file_name = format!("{}.json", sanitize_config_stem(&manifest.name));
+        write_json(&themes_dir.join(file_name), manifest)?;
+        names.push(manifest.name.clone());
+    }
+    register_parsed_themes(cx, &parsed);
+    Ok(names)
+}
+
+/// 导出当前生效主题为 v2 包 JSON 字符串。
+pub fn export_active_theme_pack_json(cx: &App, pack_name: &str) -> anyhow::Result<String> {
+    let state = ActiveThemeState::try_get(cx).ok_or_else(|| anyhow::anyhow!("theme not initialized"))?;
+    let pack = export_pack_from_variables(pack_name, &state.id, &state.variables);
+    Ok(serde_json::to_string_pretty(&pack)?)
 }
 
 // 以下布局/字排取自旧内置主题默认值（深浅两套共用），转为常量。
@@ -540,11 +603,20 @@ pub fn code_text_font() -> Font {
 mod tests {
     use super::*;
 
-    /// 测试用主题包（与 `ThemeSet` 同形）。
-    const PACK_JSON: &str = r#"{"name":"pack","themes":[
-        {"name":"Pack Dark","mode":"dark"},
-        {"name":"Pack Light","mode":"light"}
-    ]}"#;
+    /// 测试用 v2 主题包。
+    const PACK_JSON: &str = r##"{
+      "format": "inimark-theme-pack",
+      "version": 2,
+      "name": "pack",
+      "exportedAt": "t",
+      "themes": {
+        "app": [
+          {"name": "Pack Dark", "variables": {"--bg-primary": "#111111", "--text-primary": "#eeeeee", "--radius": "10px"}},
+          {"name": "Pack Light", "variables": {"--bg-primary": "#ffffff", "--text-primary": "#111111", "--radius": "8px"}}
+        ],
+        "code": []
+      }
+    }"##;
 
     #[test]
     fn theme_ids_map_to_expected_modes() {
@@ -606,8 +678,14 @@ mod tests {
 
             assert!(set_theme_by_id(cx, "Pack Dark"));
             assert_eq!(active_theme_id(cx), "Pack Dark");
+            let radius = ThemeDimensions::get(cx).menu_item_radius;
+            assert!(
+                (radius - 10.0).abs() < f32::EPSILON,
+                "custom theme should drive dimensions; radius={radius}"
+            );
 
-            // 目录恢复：模拟重启后注册表重建。
+            // 目录恢复：模拟重启后索引重建。
+            cx.set_global(CustomThemeIndex::default());
             load_persisted_theme_configs_from_dirs(cx, &dirs);
             assert!(set_theme_by_id(cx, "Pack Light"));
             assert_eq!(active_theme_id(cx), "Pack Light");
@@ -616,6 +694,10 @@ mod tests {
             let catalog = available_theme_catalog(cx);
             assert_eq!(catalog.len(), 4);
             assert!(catalog.iter().any(|entry| entry.id == "Pack Dark"));
+
+            let exported = export_active_theme_pack_json(cx, "roundtrip").expect("export");
+            assert!(exported.contains("inimark-theme-pack"));
+            assert!(exported.contains("--bg-primary"));
         });
 
         std::fs::remove_dir_all(&root).ok();

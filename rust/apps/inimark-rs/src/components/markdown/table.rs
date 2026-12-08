@@ -303,12 +303,17 @@ impl ColumnLayout {
         table_width: f32,
         window: &mut Window,
         theme: &Theme,
+        dimensions: &ThemeDimensions,
     ) -> Self {
-        let preferred_widths = measure_preferred_column_widths(table, window, theme)
+        let preferred_widths = measure_preferred_column_widths(table, window, theme, dimensions)
             .into_iter()
             .map(f32::from)
             .collect::<Vec<_>>();
-        Self::from_preferred_widths(&preferred_widths, table_width, minimum_column_width())
+        Self::from_preferred_widths(
+            &preferred_widths,
+            table_width,
+            minimum_column_width(dimensions),
+        )
     }
 
     /// 按期望宽度构造布局。
@@ -447,19 +452,22 @@ fn measure_preferred_column_widths(
     table: &TableModel,
     window: &mut Window,
     theme: &Theme,
+    dimensions: &ThemeDimensions,
 ) -> Vec<Pixels> {
     let column_count = table.header.len().max(1);
     let mut preferred_widths = vec![Pixels::ZERO; column_count];
 
     for (column, cell) in table.header.iter().enumerate() {
-        preferred_widths[column] =
-            preferred_widths[column].max(measure_cell_preferred_width(cell, true, window, theme));
+        preferred_widths[column] = preferred_widths[column].max(measure_cell_preferred_width(
+            cell, true, window, theme, dimensions,
+        ));
     }
 
     for row in &table.rows {
         for (column, cell) in row.iter().enumerate().take(column_count) {
-            preferred_widths[column] = preferred_widths[column]
-                .max(measure_cell_preferred_width(cell, false, window, theme));
+            preferred_widths[column] = preferred_widths[column].max(measure_cell_preferred_width(
+                cell, false, window, theme, dimensions,
+            ));
         }
     }
 
@@ -472,10 +480,11 @@ fn measure_cell_preferred_width(
     is_header: bool,
     window: &mut Window,
     theme: &Theme,
+    dimensions: &ThemeDimensions,
 ) -> Pixels {
     let cache = cell.render_cache();
     let text = cache.plain_text();
-    let cell_chrome_width = cell_chrome_width();
+    let cell_chrome_width = cell_chrome_width(dimensions);
     if text.is_empty() {
         return cell_chrome_width;
     }
@@ -562,15 +571,13 @@ fn measurement_runs(
 }
 
 /// 取单元格装饰宽度。
-fn cell_chrome_width() -> Pixels {
-    px(ThemeDimensions::DEFAULT.table_cell_padding_x * 2.0 + 2.0)
+fn cell_chrome_width(dimensions: &ThemeDimensions) -> Pixels {
+    px(dimensions.table_cell_padding_x * 2.0 + 2.0)
 }
 
 /// 取最小列宽。
-fn minimum_column_width() -> f32 {
-    ThemeDimensions::DEFAULT.table_cell_padding_x * 2.0
-        + ThemeTypography::DEFAULT.text_size * 4.0
-        + 2.0
+fn minimum_column_width(dimensions: &ThemeDimensions) -> f32 {
+    dimensions.table_cell_padding_x * 2.0 + ThemeTypography::DEFAULT.text_size * 4.0 + 2.0
 }
 
 /// 去掉表格行缩进。

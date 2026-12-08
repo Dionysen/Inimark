@@ -30,7 +30,7 @@ mod tool_button;
 pub use crate::editor::Editor;
 pub use actions::*;
 pub use block::*;
-pub(crate) use tool_button::tool_button;
+pub(crate) use tool_button::{TOOL_BUTTON_SIZE, tool_button};
 #[allow(unused_imports)]
 pub(crate) use latex::*;
 #[allow(unused_imports)]

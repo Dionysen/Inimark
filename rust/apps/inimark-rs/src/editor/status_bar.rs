@@ -172,10 +172,11 @@ impl Editor {
         let mut wrapper = div().w_full().flex().flex_col();
         if let Some(fraction) = self.update_status.fraction() {
             let theme = cx.theme();
+            let bar_h = crate::theme::chrome_px(cx, "--status-progress-height", 3.0);
             wrapper = wrapper.child(
                 div()
                     .w_full()
-                    .h(px(3.0))
+                    .h(px(bar_h))
                     .rounded(theme.radius_lg)
                     .bg(*theme.tokens.muted)
                     .overflow_hidden()

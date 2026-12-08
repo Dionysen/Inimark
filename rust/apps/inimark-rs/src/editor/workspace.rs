@@ -296,14 +296,19 @@ struct WorkspaceEntryDrag {
 }
 
 impl Render for WorkspaceEntryDrag {
-    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = Theme::global(cx);
+        let radius = crate::theme::chrome_px(cx, "--radius", 6.0);
+        let pad_x = crate::theme::chrome_px(cx, "--control-padding-x", 10.0);
         div()
-            .px(px(10.0))
+            .px(px(pad_x))
             .py(px(4.0))
-            .rounded(px(6.0))
-            .bg(Hsla::from(rgba(0x111827cc)))
-            .text_color(Hsla::from(rgba(0xffffffff)))
-            .text_size(px(12.0))
+            .rounded(px(radius))
+            .bg(theme.popover.opacity(0.92))
+            .border_1()
+            .border_color(theme.border)
+            .text_color(theme.popover_foreground)
+            .text_size(px(crate::theme::chrome_px(cx, "--control-font-size", 12.0)))
             .child(self.label.clone())
     }
 }
@@ -1741,8 +1746,9 @@ impl Editor {
         let update = i18n.t("dialog_link_update_confirm", &[]);
         let skip = i18n.t("dialog_link_update_skip", &[]);
         let always = i18n.t("dialog_link_update_always", &[]);
-        let width = crate::theme::ThemeDimensions::DEFAULT.dialog_width;
-        let gap = crate::theme::ThemeDimensions::DEFAULT.dialog_button_gap;
+        let dims = ThemeDimensions::get(cx);
+        let width = dims.dialog_width;
+        let gap = dims.dialog_button_gap;
         let editor = cx.entity();
         window.open_dialog(cx, move |dialog, _, _| {
             let message = message.clone();
@@ -1960,8 +1966,9 @@ impl Editor {
         let message = i18n.t("dialog_delete_message", &[("name", name.as_str())]);
         let cancel = i18n.t("dialog_delete_cancel", &[]);
         let confirm = i18n.t("dialog_delete_confirm", &[]);
-        let width = crate::theme::ThemeDimensions::DEFAULT.dialog_width;
-        let gap = crate::theme::ThemeDimensions::DEFAULT.dialog_button_gap;
+        let dims = ThemeDimensions::get(cx);
+        let width = dims.dialog_width;
+        let gap = dims.dialog_button_gap;
         let editor = cx.entity();
         window.open_dialog(cx, move |dialog, _, _| {
             let message = message.clone();
@@ -2254,7 +2261,7 @@ impl Editor {
             .justify_center()
             .gap(px(2.0))
             .child(
-                tool_button("workspace-new-file", IconName::File)
+                tool_button("workspace-new-file", IconName::File, cx)
                     .tooltip(new_file.clone())
                     .aria_label(new_file)
                     .on_click(cx.listener(|this, _, window, cx| {
@@ -2264,7 +2271,7 @@ impl Editor {
                     })),
             )
             .child(
-                tool_button("workspace-new-folder", IconName::Folder)
+                tool_button("workspace-new-folder", IconName::Folder, cx)
                     .tooltip(new_folder.clone())
                     .aria_label(new_folder)
                     .on_click(cx.listener(|this, _, window, cx| {
@@ -2274,7 +2281,7 @@ impl Editor {
                     })),
             )
             .child(
-                tool_button("workspace-sort", IconName::SortAscending)
+                tool_button("workspace-sort", IconName::SortAscending, cx)
                     .tooltip(sort_label.clone())
                     .aria_label(sort_label)
                     .dropdown_menu(move |menu, _, _| {
@@ -2295,7 +2302,7 @@ impl Editor {
                     }),
             )
             .child(
-                tool_button("workspace-locate-file", IconName::Map)
+                tool_button("workspace-locate-file", IconName::Map, cx)
                     .tooltip(locate.clone())
                     .aria_label(locate)
                     .on_click(cx.listener(|this, _, _, cx| {
@@ -2303,7 +2310,7 @@ impl Editor {
                     })),
             )
             .child(
-                tool_button("workspace-collapse-expand", collapse_icon)
+                tool_button("workspace-collapse-expand", collapse_icon, cx)
                     .tooltip(collapse_expand.clone())
                     .aria_label(collapse_expand)
                     .on_click(cx.listener(|this, _, _, cx| {
@@ -2335,8 +2342,7 @@ impl Editor {
                 IconName::StarFill
             } else {
                 IconName::Star
-            },
-        )
+            }, cx)
         .tooltip(toggle_label.clone())
         .aria_label(toggle_label)
         .disabled(!can_toggle)
@@ -2354,25 +2360,25 @@ impl Editor {
             .gap(px(2.0))
             .child(star)
             .child(
-                tool_button("knowledge-bookmark-new-group", IconName::Folder)
+                tool_button("knowledge-bookmark-new-group", IconName::Folder, cx)
                     .tooltip(unavailable.clone())
                     .aria_label(unavailable.clone())
                     .disabled(true),
             )
             .child(
-                tool_button("knowledge-bookmark-sort", IconName::SortAscending)
+                tool_button("knowledge-bookmark-sort", IconName::SortAscending, cx)
                     .tooltip(unavailable.clone())
                     .aria_label(unavailable.clone())
                     .disabled(true),
             )
             .child(
-                tool_button("knowledge-bookmark-locate", IconName::Map)
+                tool_button("knowledge-bookmark-locate", IconName::Map, cx)
                     .tooltip(unavailable.clone())
                     .aria_label(unavailable.clone())
                     .disabled(true),
             )
             .child(
-                tool_button("knowledge-bookmark-collapse", IconName::ChevronDown)
+                tool_button("knowledge-bookmark-collapse", IconName::ChevronDown, cx)
                     .tooltip(unavailable.clone())
                     .aria_label(unavailable)
                     .disabled(true),
@@ -2430,7 +2436,7 @@ impl Editor {
         let toolbar = if search_open {
             // 搜索视图只保留关闭；其余控件在搜索面板体内。
             h_flex().w_full().items_center().justify_end().child(
-                tool_button("workspace-search-close", IconName::Close)
+                tool_button("workspace-search-close", IconName::Close, cx)
                     .tooltip(i18n.t("workspace_search_close", &[]))
                     .aria_label(i18n.t("workspace_search_close", &[]))
                     .on_click(cx.listener(|this, _, _, cx| this.close_workspace_search(cx))),
@@ -2541,6 +2547,7 @@ impl Editor {
         let Some(view) = self.workspace.search.as_ref() else {
             return div().into_any_element();
         };
+        let radius = crate::theme::chrome_px(cx, "--radius", 4.0);
         let query = view.query.clone();
         let case_button = if view.options.match_case {
             Button::new("workspace-search-case")
@@ -2607,7 +2614,7 @@ impl Editor {
                         .w_full()
                         .px(px(6.0))
                         .py(px(5.0))
-                        .rounded(px(4.0))
+                        .rounded(px(radius))
                         .cursor_pointer()
                         .hover(|this| this.bg(theme.border))
                         .child(
@@ -2712,7 +2719,8 @@ impl Editor {
         }
 
         self.sync_workspace_outline(cx);
-        let d = &ThemeDimensions::DEFAULT;
+        let theme_dimensions = ThemeDimensions::get(cx);
+        let d = &theme_dimensions;
         let header = div()
             .px(px(12.0))
             .pt(px(12.0))

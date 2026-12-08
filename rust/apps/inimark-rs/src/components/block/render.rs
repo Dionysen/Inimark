@@ -99,8 +99,8 @@ fn render_image_placeholder(
     height: Pixels,
     theme: &Theme,
     label: SharedString,
+    d: &ThemeDimensions,
 ) -> AnyElement {
-    let d = &ThemeDimensions::DEFAULT;
     let t = &ThemeTypography::DEFAULT;
     div()
         .w(width)
@@ -149,8 +149,8 @@ fn render_loading_placeholder(
     height: Pixels,
     theme: &Theme,
     label: SharedString,
+    d: &ThemeDimensions,
 ) -> AnyElement {
-    let d = &ThemeDimensions::DEFAULT;
     let t = &ThemeTypography::DEFAULT;
     div()
         .w(width)
@@ -171,12 +171,15 @@ fn render_loading_placeholder(
 }
 
 /// 包裹引用引导线。
-fn wrap_with_quote_guides(content: AnyElement, quote_depth: usize, theme: &Theme) -> AnyElement {
+fn wrap_with_quote_guides(
+    content: AnyElement,
+    quote_depth: usize,
+    d: &ThemeDimensions,
+    guide_color: Hsla,
+) -> AnyElement {
     if quote_depth == 0 {
         return content;
     }
-
-    let d = &ThemeDimensions::DEFAULT;
     let guide_offset = d.quote_padding_left;
     let total_padding = guide_offset * quote_depth as f32;
 
@@ -192,7 +195,7 @@ fn wrap_with_quote_guides(content: AnyElement, quote_depth: usize, theme: &Theme
                 .bottom_0()
                 .left(px(guide_offset * level as f32))
                 .w(px(d.quote_border_width))
-                .bg(theme.border)
+                .bg(guide_color)
         }))
         .into_any_element()
 }
@@ -410,18 +413,30 @@ fn html_css_color_to_hsla(color: HtmlCssColor, current_color: Hsla) -> Hsla {
 }
 
 /// 计算 HTML 节点视觉样式。
-fn html_node_visual_style(node: &HtmlNode, parent: HtmlStyle, theme: &Theme) -> HtmlVisualStyle {
+fn html_node_visual_style(
+    node: &HtmlNode,
+    parent: HtmlStyle,
+    theme: &Theme,
+    cx: Option<&App>,
+) -> HtmlVisualStyle {
     let t = &ThemeTypography::DEFAULT;
     let mut computed = parent;
     let mut background = None;
 
     match node.tag_name.as_str() {
         "a" => computed.color = theme.link,
-        "blockquote" => computed.color = theme.muted_foreground,
+        "blockquote" => {
+            computed.color = cx
+                .map(|cx| crate::theme::markdown_color(cx, "--blockquote-text"))
+                .unwrap_or(theme.muted_foreground);
+        }
         "code" | "kbd" | "pre" => {
             computed.color = theme.foreground;
             computed.font_size = t.code_size;
-            background = Some(theme.muted);
+            background = Some(
+                cx.map(|cx| crate::theme::markdown_color(cx, "--bg-code-inline"))
+                    .unwrap_or(theme.muted),
+            );
         }
         "mark" => background = Some(theme.muted),
         "figcaption" => {
@@ -516,8 +531,8 @@ impl Block {
         exact_height: Option<f32>,
         theme: &Theme,
         i18n: &I18nSnapshot,
+        d: &ThemeDimensions,
     ) -> AnyElement {
-        let d = &ThemeDimensions::DEFAULT;
         let t = &ThemeTypography::DEFAULT;
         let source = runtime.resolved_source.clone();
         let placeholder_theme = theme.clone();
@@ -564,21 +579,29 @@ impl Block {
         let image = image
             .max_h(max_height)
             .object_fit(ObjectFit::Contain)
-            .with_fallback(move || {
-                render_image_placeholder(
-                    placeholder_width,
-                    placeholder_height,
-                    &placeholder_theme,
-                    placeholder_label.clone(),
-                )
+            .with_fallback({
+                let dims = d.clone();
+                move || {
+                    render_image_placeholder(
+                        placeholder_width,
+                        placeholder_height,
+                        &placeholder_theme,
+                        placeholder_label.clone(),
+                        &dims,
+                    )
+                }
             })
-            .with_loading(move || {
-                render_loading_placeholder(
-                    placeholder_width,
-                    placeholder_height,
-                    &loading_theme,
-                    loading_label.clone(),
-                )
+            .with_loading({
+                let dims = d.clone();
+                move || {
+                    render_loading_placeholder(
+                        placeholder_width,
+                        placeholder_height,
+                        &loading_theme,
+                        loading_label.clone(),
+                        &dims,
+                    )
+                }
             });
 
         // 有显式宽度时容器收窄到图片宽度，外层对齐容器（左/中/右）才真正生效；
@@ -649,7 +672,8 @@ impl Block {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Div {
-        let d = &ThemeDimensions::DEFAULT;
+        let theme_dimensions = ThemeDimensions::get(cx);
+        let d = &theme_dimensions;
         let t = &ThemeTypography::DEFAULT;
         let viewport_width = f32::from(window.viewport_size().width.max(px(1.0)));
         let max_width = px(effective_list_item_image_width(self, viewport_width, d));
@@ -678,6 +702,7 @@ impl Block {
             None,
             theme,
             i18n,
+            d,
         );
         if self.showing_image_source_with_render() && focused {
             div()
@@ -713,8 +738,7 @@ impl Block {
     }
 
     /// 渲染数学公式内容。
-    fn render_math_content(&self, theme: &Theme) -> AnyElement {
-        let d = &ThemeDimensions::DEFAULT;
+    fn render_math_content(&self, theme: &Theme, d: &ThemeDimensions) -> AnyElement {
         let t = &ThemeTypography::DEFAULT;
         let raw = self
             .record
@@ -778,13 +802,14 @@ impl Block {
         theme: &Theme,
         i18n: &I18nSnapshot,
         window: &Window,
+        d: &ThemeDimensions,
     ) -> AnyElement {
         let raw = self
             .record
             .raw_fallback
             .as_deref()
             .unwrap_or_else(|| self.rendered_text());
-        self.render_mermaid_source(raw, theme, i18n, window)
+        self.render_mermaid_source(raw, theme, i18n, window, d)
     }
 
     /// 渲染给定的 Mermaid 围栏源码。
@@ -794,8 +819,8 @@ impl Block {
         theme: &Theme,
         i18n: &I18nSnapshot,
         window: &Window,
+        d: &ThemeDimensions,
     ) -> AnyElement {
-        let d = &ThemeDimensions::DEFAULT;
         let t = &ThemeTypography::DEFAULT;
 
         let Some(source) = parse_mermaid_fence_source(raw) else {
@@ -1121,11 +1146,12 @@ impl Block {
             element = element.underline();
         }
         if span.style.code {
+            let dims = ThemeDimensions::get(cx);
             element = element
-                .rounded(px(ThemeDimensions::DEFAULT.code_bg_radius))
-                .px(px(ThemeDimensions::DEFAULT.code_bg_pad_x))
-                .py(px(ThemeDimensions::DEFAULT.code_bg_pad_y))
-                .bg(theme.muted);
+                .rounded(px(dims.code_bg_radius))
+                .px(px(dims.code_bg_pad_x))
+                .py(px(dims.code_bg_pad_y))
+                .bg(crate::theme::markdown_color(cx, "--bg-code-inline"));
         }
         if let Some(style) = span.html_style
             && let Some(background) = style.background_color
@@ -1206,8 +1232,8 @@ impl Block {
         runtime: &ImageRuntime,
         theme: &Theme,
         i18n: &I18nSnapshot,
+        d: &ThemeDimensions,
     ) -> AnyElement {
-        let d = &ThemeDimensions::DEFAULT;
         let source = runtime.resolved_source.clone();
         let max_height = px(d.image_cell_placeholder_height);
         let max_width =
@@ -1222,21 +1248,29 @@ impl Block {
             .max_w(max_width)
             .max_h(max_height)
             .object_fit(ObjectFit::Contain)
-            .with_fallback(move || {
-                render_image_placeholder(
-                    max_width,
-                    max_height,
-                    &placeholder_theme,
-                    placeholder_label.clone(),
-                )
+            .with_fallback({
+                let dims = d.clone();
+                move || {
+                    render_image_placeholder(
+                        max_width,
+                        max_height,
+                        &placeholder_theme,
+                        placeholder_label.clone(),
+                        &dims,
+                    )
+                }
             })
-            .with_loading(move || {
-                render_loading_placeholder(
-                    max_width,
-                    max_height,
-                    &loading_theme,
-                    loading_label.clone(),
-                )
+            .with_loading({
+                let dims = d.clone();
+                move || {
+                    render_loading_placeholder(
+                        max_width,
+                        max_height,
+                        &loading_theme,
+                        loading_label.clone(),
+                        &dims,
+                    )
+                }
             });
 
         div()
@@ -1255,8 +1289,8 @@ impl Block {
         runtimes: &[ImageRuntime],
         theme: &Theme,
         i18n: &I18nSnapshot,
+        d: &ThemeDimensions,
     ) -> AnyElement {
-        let d = &ThemeDimensions::DEFAULT;
         let t = &ThemeTypography::DEFAULT;
         let max_height = px(d.badge_image_max_height);
         let placeholder_width = Length::Definite(px(d.badge_image_placeholder_width).into());
@@ -1282,21 +1316,29 @@ impl Block {
                 .max_w(Length::Definite(relative(1.0)))
                 .max_h(max_height)
                 .object_fit(ObjectFit::Contain)
-                .with_fallback(move || {
-                    render_image_placeholder(
-                        placeholder_width,
-                        max_height,
-                        &placeholder_theme,
-                        placeholder_label.clone(),
-                    )
+                .with_fallback({
+                    let dims = d.clone();
+                    move || {
+                        render_image_placeholder(
+                            placeholder_width,
+                            max_height,
+                            &placeholder_theme,
+                            placeholder_label.clone(),
+                            &dims,
+                        )
+                    }
                 })
-                .with_loading(move || {
-                    render_loading_placeholder(
-                        placeholder_width,
-                        max_height,
-                        &loading_theme,
-                        loading_label.clone(),
-                    )
+                .with_loading({
+                    let dims = d.clone();
+                    move || {
+                        render_loading_placeholder(
+                            placeholder_width,
+                            max_height,
+                            &loading_theme,
+                            loading_label.clone(),
+                            &dims,
+                        )
+                    }
                 });
 
             row = row.child(div().flex_shrink_0().child(image));
@@ -1354,7 +1396,13 @@ impl Block {
                 }
                 TableCellInlineImageSegment::Image { markdown, syntax } => {
                     if let Some(runtime) = self.image_runtime_for_syntax(syntax) {
-                        children.push(self.render_inline_image_content(&runtime, theme, i18n));
+                        let dims = ThemeDimensions::get(cx);
+                        children.push(self.render_inline_image_content(
+                            &runtime,
+                            theme,
+                            i18n,
+                            &dims,
+                        ));
                     } else {
                         let tree = crate::components::InlineTextTree::plain(markdown);
                         children.extend(self.render_inline_tree_children(
@@ -1392,7 +1440,8 @@ impl Block {
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let d = &ThemeDimensions::DEFAULT;
+        let theme_dimensions = ThemeDimensions::get(cx);
+        let d = &theme_dimensions;
         let t = &ThemeTypography::DEFAULT;
         if !document.is_semantic() {
             return div()
@@ -1564,7 +1613,8 @@ impl Block {
         // 帧瘦身：各分支的 Div 构造器搬进独立函数，本函数只做分发。
         // debug 下巨型 match 会把所有分支临时量摊进同一帧（曾测出单帧约 170KB），
         // 深 HTML 树逐层累积直接耗尽主线程栈；拆分后每层只剩分发帧。
-        let d = &ThemeDimensions::DEFAULT;
+        let theme_dimensions = ThemeDimensions::get(cx);
+        let d = &theme_dimensions;
         let t = &ThemeTypography::DEFAULT;
 
         if node.kind == HtmlNodeKind::RawTextBlock {
@@ -1589,7 +1639,7 @@ impl Block {
                 .into_any_element();
         }
 
-        let node_style = html_node_visual_style(node, inherited_style, theme);
+        let node_style = html_node_visual_style(node, inherited_style, theme, Some(cx));
         match node.tag_name.as_str() {
             "strong" | "b" => {
                 self.render_html_inline_container(node, theme, node_style, FontWeight::BOLD, cx)
@@ -1650,15 +1700,19 @@ impl Block {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let children = self.render_html_children(&node.children, theme, node_style.computed, cx);
+        let dims = ThemeDimensions::get(cx);
         let mut element = div()
             .flex()
-            .rounded(px(4.0))
-            .px(px(4.0))
+            .rounded(px(dims.code_bg_radius))
+            .px(px(dims.code_bg_pad_x))
+            .py(px(dims.code_bg_pad_y))
             .text_size(px(node_style.computed.font_size))
             .text_color(node_style.computed.color)
             .children(children);
         if let Some(bg) = node_style.background {
             element = element.bg(bg);
+        } else {
+            element = element.bg(crate::theme::markdown_color(cx, "--bg-code-inline"));
         }
         element.into_any_element()
     }
@@ -1694,18 +1748,21 @@ impl Block {
         node_style: HtmlVisualStyle,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let d = &ThemeDimensions::DEFAULT;
+        let theme_dimensions = ThemeDimensions::get(cx);
+        let d = &theme_dimensions;
         let children = self.render_html_children(&node.children, theme, node_style.computed, cx);
         let mut element = div()
             .w_full()
             .pl(px(d.quote_padding_left))
             .border_l(px(d.quote_border_width))
-            .border_color(theme.border)
+            .border_color(crate::theme::markdown_color(cx, "--blockquote-border"))
             .text_size(px(node_style.computed.font_size))
-            .text_color(node_style.computed.color)
+            .text_color(crate::theme::markdown_color(cx, "--blockquote-text"))
             .children(children);
         if let Some(bg) = node_style.background {
             element = element.bg(bg);
+        } else {
+            element = element.bg(crate::theme::markdown_color(cx, "--blockquote-bg"));
         }
         element.into_any_element()
     }
@@ -1741,7 +1798,8 @@ impl Block {
         node_style: HtmlVisualStyle,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let d = &ThemeDimensions::DEFAULT;
+        let theme_dimensions = ThemeDimensions::get(cx);
+        let d = &theme_dimensions;
         let children = self.render_html_children(&node.children, theme, node_style.computed, cx);
         let mut element = div()
             .min_w(px(0.0))
@@ -1794,7 +1852,8 @@ impl Block {
         node_style: HtmlVisualStyle,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let d = &ThemeDimensions::DEFAULT;
+        let theme_dimensions = ThemeDimensions::get(cx);
+        let d = &theme_dimensions;
         let children = self.render_html_children(&node.children, theme, node_style.computed, cx);
         let mut element = div()
             .w_full()
@@ -1942,16 +2001,18 @@ impl Block {
         // 自动计算，块高度随图片收缩，不再被 420px 上限撑出空白。
         let declared_width = parsed_width.map(|value| value * zoom);
         let declared_height = parsed_height.map(|value| value * zoom);
+        let theme_dimensions = ThemeDimensions::get(cx);
         let content = self.render_image_content(
             &runtime,
             Length::Definite(relative(zoom)),
-            px(ThemeDimensions::DEFAULT.image_root_max_height * zoom),
-            px(ThemeDimensions::DEFAULT.image_root_placeholder_height * zoom),
+            px(theme_dimensions.image_root_max_height * zoom),
+            px(theme_dimensions.image_root_placeholder_height * zoom),
             None,
             declared_width,
             declared_height,
             theme,
             &i18n,
+            &theme_dimensions,
         );
 
         let mut aligned = div().w_full().flex().flex_col();
@@ -2041,20 +2102,21 @@ impl Block {
             summary_children.push(self.render_html_node(summary, theme, node_style.computed, cx));
         }
 
+        let dims = ThemeDimensions::get(cx);
         let mut container = div()
             .w_full()
             .rounded_sm()
             .border(px(1.0))
             .border_color(theme.table_row_border)
-            .px(px(ThemeDimensions::DEFAULT.block_padding_x))
-            .py(px(ThemeDimensions::DEFAULT.block_padding_y))
+            .px(px(dims.block_padding_x))
+            .py(px(dims.block_padding_y))
             .text_size(px(node_style.computed.font_size))
             .text_color(node_style.computed.color)
             .child(
                 div()
                     .w_full()
                     .flex()
-                    .gap(px(ThemeDimensions::DEFAULT.list_marker_gap))
+                    .gap(px(dims.list_marker_gap))
                     .font_weight(FontWeight::SEMIBOLD)
                     .cursor_pointer()
                     .on_mouse_down(
@@ -2076,7 +2138,7 @@ impl Block {
             container = container.child(
                 div()
                     .w_full()
-                    .pt(px(ThemeDimensions::DEFAULT.block_padding_y))
+                    .pt(px(dims.block_padding_y))
                     .children(body_children),
             );
         }
@@ -2212,7 +2274,8 @@ impl Render for Block {
 
         let theme = rgpui::Theme::global(cx).clone();
         let i18n = cx.global::<I18nManager>().snapshot();
-        let d = &ThemeDimensions::DEFAULT;
+        let theme_dimensions = ThemeDimensions::get(cx);
+        let d = &theme_dimensions;
         let t = &ThemeTypography::DEFAULT;
         let depth_padding = d.block_padding_x + d.nested_block_indent * self.render_depth as f32;
 
@@ -2289,6 +2352,7 @@ impl Render for Block {
                         None,
                         &theme,
                         &i18n,
+                        d,
                     ))
                     .into_any_element();
             }
@@ -2429,6 +2493,7 @@ impl Render for Block {
                 None,
                 &theme,
                 &i18n,
+                d,
             );
             if self.showing_image_source_with_render() && focused {
                 let source = self.render_text_or_mixed_inline_visuals(
@@ -2472,7 +2537,7 @@ impl Render for Block {
             && let Some(runtimes) = self.badge_row_runtimes()
         {
             return focused_base
-                .child(self.render_badge_row(&runtimes, &theme, &i18n))
+                .child(self.render_badge_row(&runtimes, &theme, &i18n, d))
                 .into_any_element();
         }
 
@@ -3031,7 +3096,7 @@ impl Render for Block {
                     .into_any_element();
                 if is_mermaid_language {
                     let source = format!("```mermaid\n{}\n```", self.rendered_text());
-                    let rendered = self.render_mermaid_source(&source, &theme, &i18n, window);
+                    let rendered = self.render_mermaid_source(&source, &theme, &i18n, window, d);
                     if show_language_input {
                         div()
                             .w_full()
@@ -3074,7 +3139,7 @@ impl Render for Block {
                     .record
                     .table
                     .as_ref()
-                    .map(|table| ColumnLayout::measure(table, table_width, window, &theme))
+                    .map(|table| ColumnLayout::measure(table, table_width, window, &theme, d))
                     .unwrap_or_else(|| ColumnLayout::equal(runtime.header.len()));
                 let preview_marker = self.table_axis_preview;
                 let selected_marker = self.table_axis_selection;
@@ -3132,7 +3197,7 @@ impl Render for Block {
                                         ))
                                         .w_full()
                                         .h_full()
-                                        .rounded(px(6.0))
+                                        .rounded(px(d.menu_item_radius))
                                         .bg(band_bg)
                                         .cursor_pointer()
                                         .on_hover(move |hovered, _window, cx| {
@@ -3218,7 +3283,7 @@ impl Render for Block {
                             .bottom_0()
                             .left(-activation_band)
                             .w(activation_band)
-                            .rounded(px(6.0))
+                            .rounded(px(d.menu_item_radius))
                             .bg(header_band_bg)
                             .cursor_pointer()
                             .on_hover(move |hovered, _window, cx| {
@@ -3371,7 +3436,7 @@ impl Render for Block {
                                         .bottom_0()
                                         .left(-activation_band)
                                         .w(activation_band)
-                                        .rounded(px(6.0))
+                                        .rounded(px(d.menu_item_radius))
                                         .bg(band_bg)
                                         .cursor_pointer()
                                         .on_hover(move |hovered, _window, cx| {
@@ -3565,7 +3630,7 @@ impl Render for Block {
                         .child(row_control);
                     // 表格整体被跨块选中时给出底色反馈。
                     if whole_block_selected {
-                        table_root = table_root.bg(theme.selection).rounded(px(4.0));
+                        table_root = table_root.bg(theme.selection).rounded(px(d.menu_item_radius));
                     }
                     // 表格没有文本元素，自身不会记录块边界；这里补一次，
                     // 好让跨块选区按点命中能把表格当成整块（点表格框即可选中）。
@@ -3637,7 +3702,7 @@ impl Render for Block {
                 } else if self.cursor_blink_task.is_none() {
                     self.start_cursor_blink(cx);
                 }
-                let rendered = self.render_math_content(&theme);
+                let rendered = self.render_math_content(&theme, d);
                 // 聚焦时源码行叠加在渲染公式上方，公式保持可见（对齐 Typora）。
                 let child = if focused {
                     div()
@@ -3676,7 +3741,7 @@ impl Render for Block {
                 } else if self.cursor_blink_task.is_none() {
                     self.start_cursor_blink(cx);
                 }
-                let rendered = self.render_mermaid_content(&theme, &i18n, window);
+                let rendered = self.render_mermaid_content(&theme, &i18n, window, d);
                 // 聚焦时源码面板叠加在渲染图上方，图保持可见（对齐 Typora）。
                 // 面板样式与代码块的代码面板一致：灰底、等宽、正文不含围栏
                 // （围栏由模型在序列化时重建，见 `BlockRecord::mermaid`）。
@@ -3753,7 +3818,12 @@ impl Render for Block {
             }
         };
 
-        wrap_with_quote_guides(content, visible_quote_guides(self), &theme)
+        wrap_with_quote_guides(
+            content,
+            visible_quote_guides(self),
+            d,
+            crate::theme::markdown_color(cx, "--blockquote-border"),
+        )
     }
 }
 
@@ -4016,8 +4086,8 @@ mod tests {
             "<div style=\"color:blue; font-size:20px\"><span style=\"font-size:120%\">x</span></div>",
         );
         let root = HtmlStyle::root(&theme);
-        let parent = html_node_visual_style(&doc.nodes[0], root, &theme);
-        let child = html_node_visual_style(&doc.nodes[0].children[0], parent.computed, &theme);
+        let parent = html_node_visual_style(&doc.nodes[0], root, &theme, None);
+        let child = html_node_visual_style(&doc.nodes[0].children[0], parent.computed, &theme, None);
 
         assert_color_near(parent.computed.color, 0, 0, 255, 255);
         assert_color_near(child.computed.color, 0, 0, 255, 255);
@@ -4029,12 +4099,12 @@ mod tests {
         let theme = rgpui::Theme::default();
         let link_doc = parse_html_document("<a style=\"color:red\">x</a>");
         let link_style =
-            html_node_visual_style(&link_doc.nodes[0], HtmlStyle::root(&theme), &theme);
+            html_node_visual_style(&link_doc.nodes[0], HtmlStyle::root(&theme), &theme, None);
         assert_color_near(link_style.computed.color, 255, 0, 0, 255);
 
         let mark_doc = parse_html_document("<mark style=\"background-color:#123\">x</mark>");
         let mark_style =
-            html_node_visual_style(&mark_doc.nodes[0], HtmlStyle::root(&theme), &theme);
+            html_node_visual_style(&mark_doc.nodes[0], HtmlStyle::root(&theme), &theme, None);
         assert_color_near(mark_style.background.unwrap(), 0x11, 0x22, 0x33, 0xff);
     }
 
@@ -4044,8 +4114,8 @@ mod tests {
         let doc =
             parse_html_document("<div style=\"background-color:#112233\"><span>child</span></div>");
         let root = HtmlStyle::root(&theme);
-        let parent = html_node_visual_style(&doc.nodes[0], root, &theme);
-        let child = html_node_visual_style(&doc.nodes[0].children[0], parent.computed, &theme);
+        let parent = html_node_visual_style(&doc.nodes[0], root, &theme, None);
+        let child = html_node_visual_style(&doc.nodes[0].children[0], parent.computed, &theme, None);
 
         assert_color_near(parent.background.unwrap(), 0x11, 0x22, 0x33, 0xff);
         assert!(child.background.is_none());

@@ -382,7 +382,7 @@ impl Editor {
             return None;
         }
 
-        let d = &ThemeDimensions::DEFAULT;
+        let d = ThemeDimensions::get(cx);
         let t = &ThemeTypography::DEFAULT;
         let message = match &self.disk_banner {
             DiskBanner::Modified { .. } => i18n.t("disk_banner_modified", &[]),
@@ -641,8 +641,9 @@ impl Editor {
         let cancel = i18n.t("dialog_unsaved_cancel", &[]);
         let discard = i18n.t("dialog_unsaved_discard", &[]);
         let save = i18n.t("dialog_unsaved_save", &[]);
-        let width = ThemeDimensions::DEFAULT.dialog_width;
-        let gap = ThemeDimensions::DEFAULT.dialog_button_gap;
+        let dims = ThemeDimensions::get(cx);
+        let width = dims.dialog_width;
+        let gap = dims.dialog_button_gap;
         let editor = cx.entity();
         window.open_dialog(cx, move |dialog, _, _| {
             // 构建闭包是 `Fn`（对话框层每帧重建都会调用），内层闭包捕获先克隆为本轮局部。
@@ -713,8 +714,9 @@ impl Editor {
         let cancel = i18n.t("dialog_drop_replace_cancel", &[]);
         let discard = i18n.t("dialog_drop_replace_discard", &[]);
         let save = i18n.t("dialog_drop_replace_save", &[]);
-        let width = ThemeDimensions::DEFAULT.dialog_width;
-        let gap = ThemeDimensions::DEFAULT.dialog_button_gap;
+        let dims = ThemeDimensions::get(cx);
+        let width = dims.dialog_width;
+        let gap = dims.dialog_button_gap;
         let editor = cx.entity();
         window.open_dialog(cx, move |dialog, _, _| {
             // 构建闭包是 `Fn`（对话框层每帧重建都会调用），内层闭包捕获先克隆为本轮局部。
@@ -790,7 +792,7 @@ impl Editor {
         let github_label = i18n.t("dialog_about_github", &[]);
         let star = i18n.t("dialog_about_star", &[]);
         let ok = i18n.t("dialog_ok", &[]);
-        let width = ThemeDimensions::DEFAULT.dialog_width;
+        let width = ThemeDimensions::get(cx).dialog_width;
         window.open_dialog(cx, move |dialog, _, _| {
             // 外层构建闭包是 `Fn`（对话框层每帧重建都会调用），内层
             // `content` 闭包也是 `Fn`，不能直接移出捕获变量，先克隆为本轮局部。
@@ -805,7 +807,7 @@ impl Editor {
                 .content(move |content, _, cx| {
                     let theme = cx.theme().clone();
                     let t = &ThemeTypography::DEFAULT;
-                    let d = &ThemeDimensions::DEFAULT;
+                    let d = ThemeDimensions::get(cx);
                     let body_row = |text: String| {
                         div()
                             .text_size(px(t.dialog_body_size))
@@ -1401,7 +1403,7 @@ impl Render for Editor {
         let i18n = cx.global::<I18nManager>().snapshot();
         self.sync_window_title(window, &i18n);
 
-        let d = &ThemeDimensions::DEFAULT;
+        let d = ThemeDimensions::get(cx);
         let editor = cx.entity().downgrade();
         let scroll_trigger_padding = (d.block_min_height * 0.75).max(16.0);
         let max_scroll_y = f32::from(self.scroll_handle.max_offset().y.max(px(0.0)));
@@ -1411,7 +1413,7 @@ impl Render for Editor {
         let viewport_width = f32::from(viewport_bounds.size.width.max(px(1.0)));
         let has_overflow = max_scroll_y > 0.5;
 
-        let centered_width = Self::centered_column_width(viewport_width, &ThemeDimensions::DEFAULT);
+        let centered_width = Self::centered_column_width(viewport_width, &d);
         let current_scroll_y = (-f32::from(self.scroll_handle.offset().y)).clamp(0.0, max_scroll_y);
         let scrollbar_geometry =
             Self::scrollbar_geometry(viewport_height, max_scroll_y, current_scroll_y);
@@ -1424,7 +1426,7 @@ impl Render for Editor {
                 || self.scrollbar_hovered
                 || Instant::now() <= self.scrollbar_visible_until);
 
-        let row_cache = self.cached_render_rows(cx, d);
+        let row_cache = self.cached_render_rows(cx, &d);
         let row_plans = &row_cache.plans;
         let row_starts = &row_cache.starts;
         let row_top_gaps = &row_cache.top_gaps;
@@ -1547,7 +1549,7 @@ impl Render for Editor {
                     plan,
                     centered_width,
                     &theme,
-                    d,
+                    &d,
                     focus_visible_index,
                     cx,
                 ));
@@ -1803,7 +1805,7 @@ impl Render for Editor {
                 .min_w(px(0.0))
                 .items_center()
                 .child(
-                    tool_button("titlebar-expand-sidebar", IconName::PanelLeftOpen)
+                    tool_button("titlebar-expand-sidebar", IconName::PanelLeftOpen, cx)
                         .tooltip(expand_label.clone())
                         .aria_label(expand_label)
                         .on_click(cx.listener(|this, _, window, cx| {

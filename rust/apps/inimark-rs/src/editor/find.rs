@@ -469,7 +469,8 @@ impl Editor {
     ) -> Option<AnyElement> {
         let bar = self.find_bar.as_ref()?;
         let i18n = cx.global::<I18nManager>().snapshot();
-        let d = &ThemeDimensions::DEFAULT;
+        let theme_dimensions = ThemeDimensions::get(cx);
+        let d = &theme_dimensions;
         let t = &ThemeTypography::DEFAULT;
         let query = bar.query.clone();
         let count = if query.read(cx).value().trim().is_empty() {
@@ -512,9 +513,9 @@ impl Editor {
                 .flex()
                 .flex_wrap()
                 .items_center()
-                .gap(px(8.0))
+                .gap(px(crate::theme::chrome_px(cx, "--control-padding-x", 8.0)))
                 .px(px(d.editor_padding))
-                .py(px(6.0))
+                .py(px(crate::theme::chrome_px(cx, "--menu-item-padding-y", 6.0)))
                 .bg(theme.popover)
                 .border_t(px(d.dialog_border_width))
                 .border_color(theme.border)

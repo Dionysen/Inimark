@@ -113,7 +113,7 @@ impl Editor {
                 menu
             });
 
-        let settings = tool_button("workspace-library-settings", IconName::Settings)
+        let settings = tool_button("workspace-library-settings", IconName::Settings, cx)
             .tooltip(settings_label.clone())
             .aria_label(settings_label)
             .on_click(|_, _, cx| {

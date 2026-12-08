@@ -606,20 +606,23 @@ impl Editor {
         let data = data.clone();
         PopupMenuItem::element(move |_window: &mut Window, cx: &mut App| {
             let theme = Theme::global(cx).clone();
+            let radius = crate::theme::chrome_px(cx, "--radius", 4.0);
+            let control_font = crate::theme::chrome_px(cx, "--control-font-size", 13.0);
+            let border_w = crate::theme::chrome_px(cx, "--border-width", 1.0);
             let button = |id: &'static str, glyph: AnyElement, enabled: bool, op: InsertMenuOp| {
                 let editor = editor.clone();
                 let data = data.clone();
                 let mut button = div()
                     .id(id)
                     .flex_1()
-                    .h(px(26.0))
+                    .h(px(crate::components::TOOL_BUTTON_SIZE))
                     .flex()
                     .items_center()
                     .justify_center()
-                    .rounded(px(4.0))
-                    .border(px(1.0))
+                    .rounded(px(radius))
+                    .border(px(border_w))
                     .border_color(theme.border)
-                    .text_size(px(13.0))
+                    .text_size(px(control_font))
                     .child(glyph);
                 if enabled {
                     button = button
@@ -1884,7 +1887,7 @@ impl Editor {
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let dialog = self.table_insert_dialog.as_ref()?;
-        let d = &ThemeDimensions::DEFAULT;
+        let d = ThemeDimensions::get(cx);
         let i18n = cx.global::<I18nManager>().snapshot();
         let title = i18n.t("table_insert_title", &[]);
         let description = i18n.t("table_insert_description", &[]);
@@ -1905,7 +1908,9 @@ impl Editor {
             .keyboard(false)
             .overlay(false)
             .close_button(false)
-            .content(move |content, _, cx| {
+            .content({
+                let d = d.clone();
+                move |content, _, cx| {
                 // 构建闭包是 `Fn`，捕获先克隆为本轮局部。
                 let description = description.clone();
                 let rows_label = rows_label.clone();
@@ -2002,7 +2007,7 @@ impl Editor {
                         Self::on_table_columns_decrement,
                         Self::on_table_columns_increment,
                     ))
-            })
+            }})
             .footer(
                 div()
                     .flex()
@@ -2069,7 +2074,7 @@ impl Editor {
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let dialog = self.link_dialog.as_ref()?;
-        let d = &ThemeDimensions::DEFAULT;
+        let d = ThemeDimensions::get(cx);
         let i18n = cx.global::<I18nManager>().snapshot();
         let title = if dialog.is_image {
             i18n.t("dialog_link_image_title", &[])

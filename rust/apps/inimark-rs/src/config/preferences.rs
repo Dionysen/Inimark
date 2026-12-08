@@ -2367,7 +2367,7 @@ impl PreferencesWindow {
         on_click: impl Fn(&mut Self, &ClickEvent, &mut Window, &mut Context<Self>) + 'static,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let d = &ThemeDimensions::DEFAULT;
+        let d = ThemeDimensions::get(cx);
         let t = &ThemeTypography::DEFAULT;
         div()
             .id(id)
@@ -2397,7 +2397,7 @@ impl PreferencesWindow {
         i18n: &crate::i18n::I18nSnapshot,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let d = &ThemeDimensions::DEFAULT;
+        let d = ThemeDimensions::get(cx);
         let t = &ThemeTypography::DEFAULT;
         let label = Self::shortcut_command_label(definition.command, i18n);
         let command = definition.command;
@@ -2455,7 +2455,7 @@ impl PreferencesWindow {
         i18n: &crate::i18n::I18nSnapshot,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let d = &ThemeDimensions::DEFAULT;
+        let d = ThemeDimensions::get(cx);
         let t = &ThemeTypography::DEFAULT;
         let mut content = div()
             .id("preferences-shortcuts-scroll")
@@ -2722,7 +2722,7 @@ impl PreferencesWindow {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let mirrors_input = &self.mirrors_input;
-        let d = &ThemeDimensions::DEFAULT;
+        let d = ThemeDimensions::get(cx);
 
         let items = div()
             .flex()
@@ -3047,7 +3047,7 @@ impl Render for PreferencesWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = rgpui::Theme::global(cx).clone();
         let i18n = cx.global::<I18nManager>().snapshot();
-        let d = &ThemeDimensions::DEFAULT;
+        let d = ThemeDimensions::get(cx);
         let window_title = SharedString::from(format!("Inimark - {}", i18n.t("pref_title", &[])));
         window.set_window_title(window_title.as_ref());
 
@@ -3148,7 +3148,7 @@ impl Render for PreferencesWindow {
                         .min_w(px(0.0))
                         .truncate()
                         // 与主窗口品牌同字号同字重，保持跨窗口标题栏观感一致。
-                        .text_size(px(ThemeDimensions::DEFAULT.titlebar_brand_text_size))
+                        .text_size(px(d.titlebar_brand_text_size))
                         .line_height(relative(1.0))
                         .font_weight(rgpui::FontWeight::SEMIBOLD)
                         .text_color(theme.button_secondary_foreground)

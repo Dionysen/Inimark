@@ -441,8 +441,7 @@ impl Editor {
             let label = i18n.t(tab.label_key(), &[]);
             let button = tool_button(
                 SharedString::from(format!("knowledge-tab-{tab:?}")),
-                tab.icon(),
-            )
+                tab.icon(), cx)
             .tooltip(label.clone())
             .aria_label(label);
             let button = if tab == active {
@@ -456,7 +455,7 @@ impl Editor {
         });
 
         let collapse_label = i18n.t("workspace_collapse_sidebar", &[]);
-        let collapse = tool_button("knowledge-sidebar-collapse", IconName::PanelLeftClose)
+        let collapse = tool_button("knowledge-sidebar-collapse", IconName::PanelLeftClose, cx)
             .tooltip(collapse_label.clone())
             .aria_label(collapse_label)
             .on_click(cx.listener(|this, _, window, cx| {
@@ -479,6 +478,10 @@ impl Editor {
         i18n: &I18nSnapshot,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let radius = crate::theme::chrome_px(cx, "--radius", 4.0);
+        let pad_x = crate::theme::chrome_px(cx, "--control-padding-x", 8.0);
+        let pad_y = crate::theme::chrome_px(cx, "--tree-item-padding-y", 6.0);
+        let font_size = crate::theme::chrome_px(cx, "--control-font-size", 12.0);
         if self.knowledge.vault.is_none() {
             let message = i18n.t("knowledge_no_vault", &[]);
             return self.render_workspace_empty_state("", message.as_str(), theme);
@@ -490,13 +493,15 @@ impl Editor {
             .map(|relative| self.knowledge.active_document_tags(&relative))
             .unwrap_or_default();
 
+        let tag_text = crate::theme::markdown_color(cx, "--tag-text");
+        let tag_bg = crate::theme::markdown_color(cx, "--tag-bg");
         let mut list = div().w_full().flex().flex_col().gap(px(1.0));
         if rows.is_empty() {
             list = list.child(
                 div()
-                    .px(px(6.0))
-                    .py(px(8.0))
-                    .text_size(px(12.0))
+                    .px(px(pad_x))
+                    .py(px(pad_y))
+                    .text_size(px(font_size))
                     .text_color(theme.muted_foreground)
                     .child(i18n.t("knowledge_empty_tags", &[])),
             );
@@ -508,7 +513,7 @@ impl Editor {
             let tag_row = row.count > 0 || row.has_children;
             is_note_row = !tag_row;
             let key = row.name.clone();
-            let indent = 6.0 + row.depth as f32 * 12.0;
+            let indent = pad_x + row.depth as f32 * 12.0;
 
             if !tag_row {
                 // 笔记行：点击打开。
@@ -518,13 +523,13 @@ impl Editor {
                         .w_full()
                         .h(px(22.0))
                         .pl(px(indent))
-                        .pr(px(6.0))
-                        .rounded(px(4.0))
+                        .pr(px(pad_x))
+                        .rounded(px(radius))
                         .cursor_pointer()
                         .hover(|this| this.bg(theme.border))
                         .flex()
                         .items_center()
-                        .text_size(px(12.0))
+                        .text_size(px(font_size))
                         .text_color(theme.foreground)
                         .truncate()
                         .child(row.label)
@@ -544,9 +549,9 @@ impl Editor {
             let mut label = div()
                 .flex_1()
                 .min_w(px(0.0))
-                .text_size(px(12.0))
+                .text_size(px(font_size))
                 .text_color(if is_active {
-                    theme.accent
+                    tag_text
                 } else {
                     theme.foreground
                 })
@@ -557,17 +562,21 @@ impl Editor {
             }
             let toggle_key = key.clone();
             let has_children = row.has_children;
+            let mut tag_item = div()
+                .id(SharedString::from(format!("knowledge-tag-{key}")))
+                .w_full()
+                .h(px(24.0))
+                .pl(px(indent))
+                .pr(px(pad_x))
+                .flex()
+                .items_center()
+                .gap(px(pad_x))
+                .rounded(px(radius));
+            if is_active {
+                tag_item = tag_item.bg(tag_bg);
+            }
             list = list.child(
-                div()
-                    .id(SharedString::from(format!("knowledge-tag-{key}")))
-                    .w_full()
-                    .h(px(24.0))
-                    .pl(px(indent))
-                    .pr(px(6.0))
-                    .flex()
-                    .items_center()
-                    .gap(px(6.0))
-                    .rounded(px(4.0))
+                tag_item
                     .cursor_pointer()
                     .hover(|this| this.bg(theme.border))
                     .child(label)
@@ -607,9 +616,9 @@ impl Editor {
             .min_h(px(0.0))
             .flex()
             .flex_col()
-            .gap(px(6.0))
-            .px(px(8.0))
-            .py(px(8.0))
+            .gap(px(pad_x))
+            .px(px(pad_x))
+            .py(px(pad_y))
             .child(h_flex().w_full().child(refresh))
             .child(
                 div()
@@ -629,6 +638,10 @@ impl Editor {
         i18n: &I18nSnapshot,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let radius = crate::theme::chrome_px(cx, "--radius", 4.0);
+        let pad_x = crate::theme::chrome_px(cx, "--control-padding-x", 8.0);
+        let pad_y = crate::theme::chrome_px(cx, "--tree-item-padding-y", 6.0);
+        let font_size = crate::theme::chrome_px(cx, "--control-font-size", 12.0);
         if self.knowledge.vault.is_none() {
             let message = i18n.t("knowledge_no_vault", &[]);
             return self.render_workspace_empty_state("", message.as_str(), theme);
@@ -640,9 +653,9 @@ impl Editor {
         if entries.is_empty() {
             list = list.child(
                 div()
-                    .px(px(6.0))
-                    .py(px(8.0))
-                    .text_size(px(12.0))
+                    .px(px(pad_x))
+                    .py(px(pad_y))
+                    .text_size(px(font_size))
                     .text_color(theme.muted_foreground)
                     .child(i18n.t("knowledge_empty_bookmarks", &[])),
             );
@@ -654,12 +667,12 @@ impl Editor {
             let row = div()
                 .id(SharedString::from(format!("knowledge-bookmark-{path}")))
                 .w_full()
-                .px(px(6.0))
-                .py(px(4.0))
-                .rounded(px(4.0))
+                .px(px(pad_x))
+                .py(px(pad_y))
+                .rounded(px(radius))
                 .cursor_pointer()
                 .hover(|this| this.bg(theme.border))
-                .text_size(px(12.0))
+                .text_size(px(font_size))
                 .text_color(theme.foreground)
                 .truncate()
                 .child(label);
@@ -679,8 +692,8 @@ impl Editor {
             .flex_1()
             .min_h(px(0.0))
             .overflow_y_scrollbar()
-            .px(px(8.0))
-            .py(px(8.0))
+            .px(px(pad_x))
+            .py(px(pad_y))
             .child(list)
             .into_any_element()
     }
@@ -692,13 +705,17 @@ impl Editor {
         i18n: &I18nSnapshot,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let radius = crate::theme::chrome_px(cx, "--radius", 4.0);
+        let pad_x = crate::theme::chrome_px(cx, "--control-padding-x", 8.0);
+        let pad_y = crate::theme::chrome_px(cx, "--tree-item-padding-y", 6.0);
+        let font_size = crate::theme::chrome_px(cx, "--control-font-size", 12.0);
         let Some(relative) = self.knowledge_relative_path() else {
             let message = i18n.t("knowledge_no_vault", &[]);
             return self.render_workspace_empty_state("", message.as_str(), theme);
         };
         let (outlinks, backlinks, unresolved) = self.knowledge.links_for(&relative);
 
-        let mut body = div().w_full().flex().flex_col().gap(px(10.0));
+        let mut body = div().w_full().flex().flex_col().gap(px(pad_x));
         for (title, items, muted) in [
             (i18n.t("knowledge_links_outgoing", &[]), outlinks, false),
             (i18n.t("knowledge_links_backlinks", &[]), backlinks, false),
@@ -706,7 +723,7 @@ impl Editor {
         ] {
             let mut column = div().w_full().flex().flex_col().gap(px(1.0)).child(
                 div()
-                    .px(px(6.0))
+                    .px(px(pad_x))
                     .pb(px(2.0))
                     .text_size(px(11.0))
                     .font_weight(FontWeight::SEMIBOLD)
@@ -716,8 +733,8 @@ impl Editor {
             if items.is_empty() {
                 column = column.child(
                     div()
-                        .px(px(6.0))
-                        .text_size(px(12.0))
+                        .px(px(pad_x))
+                        .text_size(px(font_size))
                         .text_color(theme.muted_foreground)
                         .child(i18n.t("knowledge_links_empty", &[])),
                 );
@@ -736,10 +753,10 @@ impl Editor {
                         title.len()
                     )))
                     .w_full()
-                    .px(px(6.0))
+                    .px(px(pad_x))
                     .py(px(3.0))
-                    .rounded(px(4.0))
-                    .text_size(px(12.0))
+                    .rounded(px(radius))
+                    .text_size(px(font_size))
                     .text_color(if muted {
                         theme.muted_foreground
                     } else {
@@ -768,8 +785,8 @@ impl Editor {
             .flex_1()
             .min_h(px(0.0))
             .overflow_y_scrollbar()
-            .px(px(8.0))
-            .py(px(8.0))
+            .px(px(pad_x))
+            .py(px(pad_y))
             .child(body)
             .into_any_element()
     }
