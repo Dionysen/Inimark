@@ -24,11 +24,67 @@ use crate::components::{
     shortcut_conflict_for, shortcut_definitions,
 };
 use crate::i18n::{I18nManager, language_id_from_preferences};
-use crate::theme::{ThemeCatalogEntry, ThemeDimensions, ThemeTypography};
+use crate::theme::{
+    ActiveThemeState, EditorFieldKind, EditorSectionId, ThemeCatalogEntry, ThemeDimensions,
+    ThemeTypography, ThemeVariableMap, EDITOR_SECTIONS, fields_for_section, parse_css_color,
+};
 use crate::update as updater;
 
 const FALLBACK_THEME_ID: &str = "inimark-light";
+const FALLBACK_DARK_THEME_ID: &str = "inimark";
 const FALLBACK_LANGUAGE_ID: &str = "en-US";
+
+/// 界面外观模式：固定浅/深，或跟随系统。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum AppearanceMode {
+    Light,
+    Dark,
+    System,
+}
+
+impl AppearanceMode {
+    /// 转为配置文件字符串。
+    pub(crate) fn as_str(self) -> &'static str {
+        match self {
+            Self::Light => "light",
+            Self::Dark => "dark",
+            Self::System => "system",
+        }
+    }
+
+    /// 从配置文件字符串解析；未知值回落 System。
+    pub(crate) fn from_str(value: &str) -> Self {
+        match value {
+            "light" => Self::Light,
+            "dark" => Self::Dark,
+            _ => Self::System,
+        }
+    }
+
+    /// 当前模式是否应使用深色主题槽。
+    pub(crate) fn resolves_dark(self, system_is_dark: bool) -> bool {
+        match self {
+            Self::Light => false,
+            Self::Dark => true,
+            Self::System => system_is_dark,
+        }
+    }
+}
+
+/// 按外观模式从明暗槽解析当前生效主题 id。
+pub(crate) fn resolved_theme_id<'a>(
+    mode: AppearanceMode,
+    light_id: &'a str,
+    dark_id: &'a str,
+    system_is_dark: bool,
+) -> &'a str {
+    crate::theme::resolve_theme_id(mode.resolves_dark(system_is_dark), light_id, dark_id)
+}
+
+/// 旧单主题 id 是否应按深色槽迁移（深色内置 `inimark`）。
+fn legacy_theme_id_is_dark(theme_id: &str) -> bool {
+    theme_id == FALLBACK_DARK_THEME_ID || theme_id == crate::theme::THEME_ID_DARK
+}
 
 /// 配置文件格式版本。
 ///
@@ -296,6 +352,13 @@ impl ExportThemeMode {
 pub(crate) struct AppPreferences {
     pub(crate) startup_open: StartupOpenPreference,
     pub(crate) default_language_id: String,
+    /// 外观模式（Light / Dark / System）。
+    pub(crate) appearance_mode: AppearanceMode,
+    /// 浅色模式下使用的主题 id。
+    pub(crate) light_theme_id: String,
+    /// 深色模式下使用的主题 id。
+    pub(crate) dark_theme_id: String,
+    /// 兼容旧读者的单主题 id（写盘时同步为当前解析结果或浅色槽）。
     pub(crate) default_theme_id: String,
     pub(crate) table_headers_visible: bool,
     pub(crate) image_paste_behavior: ImagePasteBehavior,
@@ -318,6 +381,9 @@ impl Default for AppPreferences {
         Self {
             startup_open: StartupOpenPreference::NewFile,
             default_language_id: FALLBACK_LANGUAGE_ID.into(),
+            appearance_mode: AppearanceMode::System,
+            light_theme_id: FALLBACK_THEME_ID.into(),
+            dark_theme_id: FALLBACK_DARK_THEME_ID.into(),
             default_theme_id: FALLBACK_THEME_ID.into(),
             table_headers_visible: true,
             image_paste_behavior: ImagePasteBehavior::None,
@@ -332,6 +398,47 @@ impl Default for AppPreferences {
             // 实测镜像作为直连失败后的回退；不信任第三方中转时可在偏好页关闭。
             use_mirrors: true,
         }
+    }
+}
+
+impl AppPreferences {
+    /// 按系统明暗解析当前应生效的主题 id。
+    pub(crate) fn active_theme_id(&self, system_is_dark: bool) -> &str {
+        resolved_theme_id(
+            self.appearance_mode,
+            &self.light_theme_id,
+            &self.dark_theme_id,
+            system_is_dark,
+        )
+    }
+
+    /// 把主题写入当前外观对应的槽，并同步兼容字段。
+    pub(crate) fn assign_theme_to_active_slot(
+        &mut self,
+        theme_id: impl Into<String>,
+        system_is_dark: bool,
+    ) {
+        let theme_id = theme_id.into();
+        if self.appearance_mode.resolves_dark(system_is_dark) {
+            self.dark_theme_id = theme_id.clone();
+        } else {
+            self.light_theme_id = theme_id.clone();
+        }
+        self.sync_compat_default_theme_id(system_is_dark);
+        let _ = theme_id;
+    }
+
+    /// 同步 `default_theme_id`：优先当前解析结果，System 未知系统时用浅色槽。
+    pub(crate) fn sync_compat_default_theme_id(&mut self, system_is_dark: bool) {
+        self.default_theme_id = self.active_theme_id(system_is_dark).to_string();
+    }
+
+    /// 无盘/无系统信息时，兼容字段取浅色槽（Dark 模式取深色槽）。
+    fn sync_compat_default_theme_id_for_disk(&mut self) {
+        self.default_theme_id = match self.appearance_mode {
+            AppearanceMode::Dark => self.dark_theme_id.clone(),
+            AppearanceMode::Light | AppearanceMode::System => self.light_theme_id.clone(),
+        };
     }
 }
 
@@ -546,6 +653,10 @@ struct LanguagePreferencesFile {
 
 #[derive(Serialize)]
 struct ThemePreferencesFile {
+    appearance_mode: String,
+    light_theme_id: String,
+    dark_theme_id: String,
+    /// 兼容旧版本只读 `default_theme_id` 的单槽字段。
     default_theme_id: String,
 }
 
@@ -586,7 +697,13 @@ impl From<&AppPreferences> for PreferencesFile {
                 default_language_id: value.default_language_id.clone(),
             },
             theme: ThemePreferencesFile {
-                default_theme_id: value.default_theme_id.clone(),
+                appearance_mode: value.appearance_mode.as_str().into(),
+                light_theme_id: value.light_theme_id.clone(),
+                dark_theme_id: value.dark_theme_id.clone(),
+                default_theme_id: match value.appearance_mode {
+                    AppearanceMode::Dark => value.dark_theme_id.clone(),
+                    AppearanceMode::Light | AppearanceMode::System => value.light_theme_id.clone(),
+                },
             },
             editor: EditorPreferencesFile {
                 table_headers_visible: value.table_headers_visible,
@@ -778,14 +895,54 @@ fn app_preferences_from_toml_value(
         .filter(|id| !id.is_empty())
         .unwrap_or(fallback_language_id)
         .to_string();
-    let default_theme_id = value
-        .get("theme")
+    let theme_table = value.get("theme");
+    let legacy_default_theme_id = theme_table
         .and_then(|theme| theme.get("default_theme_id"))
         .and_then(|id| id.as_str())
         .map(str::trim)
         .filter(|id| !id.is_empty())
-        .unwrap_or(FALLBACK_THEME_ID)
-        .to_string();
+        .unwrap_or(FALLBACK_THEME_ID);
+    let has_pair_fields = theme_table
+        .map(|theme| {
+            theme.get("light_theme_id").is_some() || theme.get("dark_theme_id").is_some()
+        })
+        .unwrap_or(false);
+    let appearance_mode = theme_table
+        .and_then(|theme| theme.get("appearance_mode"))
+        .and_then(|mode| mode.as_str())
+        .map(AppearanceMode::from_str)
+        .unwrap_or(AppearanceMode::System);
+    let (light_theme_id, dark_theme_id) = if has_pair_fields {
+        let light = theme_table
+            .and_then(|theme| theme.get("light_theme_id"))
+            .and_then(|id| id.as_str())
+            .map(str::trim)
+            .filter(|id| !id.is_empty())
+            .unwrap_or(FALLBACK_THEME_ID)
+            .to_string();
+        let dark = theme_table
+            .and_then(|theme| theme.get("dark_theme_id"))
+            .and_then(|id| id.as_str())
+            .map(str::trim)
+            .filter(|id| !id.is_empty())
+            .unwrap_or(FALLBACK_DARK_THEME_ID)
+            .to_string();
+        (light, dark)
+    } else if legacy_theme_id_is_dark(legacy_default_theme_id) {
+        (
+            FALLBACK_THEME_ID.to_string(),
+            legacy_default_theme_id.to_string(),
+        )
+    } else {
+        (
+            legacy_default_theme_id.to_string(),
+            FALLBACK_DARK_THEME_ID.to_string(),
+        )
+    };
+    let default_theme_id = match appearance_mode {
+        AppearanceMode::Dark => dark_theme_id.clone(),
+        AppearanceMode::Light | AppearanceMode::System => light_theme_id.clone(),
+    };
     let keybindings = value
         .get("keybindings")
         .and_then(|keybindings| keybindings.as_table())
@@ -927,6 +1084,9 @@ fn app_preferences_from_toml_value(
     AppPreferences {
         startup_open,
         default_language_id,
+        appearance_mode,
+        light_theme_id,
+        dark_theme_id,
         default_theme_id,
         table_headers_visible,
         image_paste_behavior,
@@ -1090,15 +1250,16 @@ pub(crate) fn apply_configured_language(cx: &mut App, language_id: &str) -> anyh
     Ok(changed)
 }
 
-/// 应用配置的主题并持久化。
+/// 应用配置的主题并持久化（写入当前外观对应的明/暗槽）。
 pub(crate) fn apply_configured_theme(cx: &mut App, theme_id: &str) -> anyhow::Result<bool> {
     let changed = crate::theme::set_theme_by_id(cx, theme_id);
     let applied = changed || crate::theme::active_theme_id(cx) == theme_id;
     if !applied {
         return Ok(false);
     }
+    let system_dark = crate::theme::system_is_dark(cx);
     update_app_preferences(|preferences| {
-        preferences.default_theme_id = theme_id.into();
+        preferences.assign_theme_to_active_slot(theme_id, system_dark);
     })?;
     Ok(changed)
 }
@@ -1134,7 +1295,9 @@ pub(crate) fn import_language_config_and_select(
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn save_preferences_from_window(
     startup_open: StartupOpenPreference,
-    default_theme_id: &str,
+    appearance_mode: AppearanceMode,
+    light_theme_id: &str,
+    dark_theme_id: &str,
     image_paste_behavior: ImagePasteBehavior,
     link_update_on_move: LinkUpdateMode,
     auto_save: bool,
@@ -1149,7 +1312,9 @@ pub(crate) fn save_preferences_from_window(
     let dirs = InimarkConfigDirs::from_system()?;
     save_preferences_from_window_with_dirs(
         startup_open,
-        default_theme_id,
+        appearance_mode,
+        light_theme_id,
+        dark_theme_id,
         image_paste_behavior,
         link_update_on_move,
         auto_save,
@@ -1168,7 +1333,9 @@ pub(crate) fn save_preferences_from_window(
 #[allow(clippy::too_many_arguments)]
 fn save_preferences_from_window_with_dirs(
     startup_open: StartupOpenPreference,
-    default_theme_id: &str,
+    appearance_mode: AppearanceMode,
+    light_theme_id: &str,
+    dark_theme_id: &str,
     image_paste_behavior: ImagePasteBehavior,
     link_update_on_move: LinkUpdateMode,
     auto_save: bool,
@@ -1184,7 +1351,10 @@ fn save_preferences_from_window_with_dirs(
     let (mut preferences, _recovery) =
         load_or_create_app_preferences_with_dirs_and_locales(dirs, sys_locale::get_locales())?;
     preferences.startup_open = startup_open;
-    preferences.default_theme_id = default_theme_id.into();
+    preferences.appearance_mode = appearance_mode;
+    preferences.light_theme_id = light_theme_id.into();
+    preferences.dark_theme_id = dark_theme_id.into();
+    preferences.sync_compat_default_theme_id_for_disk();
     preferences.image_paste_behavior = image_paste_behavior;
     preferences.link_update_on_move = link_update_on_move;
     preferences.auto_save = auto_save;
@@ -1242,11 +1412,26 @@ const PREFERENCES_NAV_ORDER: &[PreferencesNav] = &[
     PreferencesNav::About,
 ];
 
+/// 主题页编辑态：草稿变量、取消恢复点、当前分区与字段输入。
+struct ThemeEditState {
+    theme_id: String,
+    theme_name: String,
+    draft: ThemeVariableMap,
+    restore_theme_id: String,
+    /// fork 已落盘但用户尚未 Save：取消时删除该自定义主题。
+    forked_unsaved: bool,
+    section: EditorSectionId,
+    field_inputs: BTreeMap<String, Entity<InputState>>,
+    preview_generation: u64,
+}
+
 /// 独立的偏好设置窗口视图。
 pub(crate) struct PreferencesWindow {
     nav: PreferencesNav,
     startup_open: StartupOpenPreference,
-    selected_theme_id: String,
+    appearance_mode: AppearanceMode,
+    light_theme_id: String,
+    dark_theme_id: String,
     image_paste_behavior: ImagePasteBehavior,
     link_update_on_move: LinkUpdateMode,
     auto_save: bool,
@@ -1257,7 +1442,9 @@ pub(crate) struct PreferencesWindow {
     export_theme: ExportThemeMode,
     keybindings: BTreeMap<String, Vec<String>>,
     saved_startup_open: StartupOpenPreference,
-    saved_theme_id: String,
+    saved_appearance_mode: AppearanceMode,
+    saved_light_theme_id: String,
+    saved_dark_theme_id: String,
     saved_image_paste_behavior: ImagePasteBehavior,
     saved_link_update_on_move: LinkUpdateMode,
     saved_auto_save: bool,
@@ -1295,6 +1482,27 @@ pub(crate) struct PreferencesWindow {
     search_input: Entity<InputState>,
     /// 当前搜索关键词（小写匹配前保持原样）。
     search_query: String,
+    /// Theme 页内嵌编辑态；`None` 为列表态。
+    theme_edit: Option<ThemeEditState>,
+}
+
+fn theme_id_is_builtin(id: &str) -> bool {
+    id == FALLBACK_THEME_ID || id == FALLBACK_DARK_THEME_ID
+}
+
+fn editor_section_label(section: EditorSectionId) -> &'static str {
+    match section {
+        EditorSectionId::Body => "Body",
+        EditorSectionId::Chrome => "Chrome",
+        EditorSectionId::Controls => "Controls",
+        EditorSectionId::CodeBlock => "Code Block",
+        EditorSectionId::CodeInline => "Inline Code",
+        EditorSectionId::Blockquote => "Blockquote",
+        EditorSectionId::Metadata => "Metadata",
+        EditorSectionId::Table => "Table",
+        EditorSectionId::Tag => "Tag",
+        EditorSectionId::Scrollbar => "Scrollbar",
+    }
 }
 
 /// 快捷键字符串转框架值（解析失败的条目丢弃，与旧规范化语义一致）。
@@ -1331,14 +1539,23 @@ impl PreferencesWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let selected_theme_id = if theme_options
+        let light_theme_id = if theme_options
             .iter()
-            .any(|entry| entry.id == preferences.default_theme_id)
+            .any(|entry| entry.id == preferences.light_theme_id)
         {
-            preferences.default_theme_id
+            preferences.light_theme_id.clone()
         } else {
             FALLBACK_THEME_ID.into()
         };
+        let dark_theme_id = if theme_options
+            .iter()
+            .any(|entry| entry.id == preferences.dark_theme_id)
+        {
+            preferences.dark_theme_id.clone()
+        } else {
+            FALLBACK_DARK_THEME_ID.into()
+        };
+        let appearance_mode = preferences.appearance_mode;
         let startup_open = preferences.startup_open;
         let image_paste_behavior = preferences.image_paste_behavior;
         let link_update_on_move = preferences.link_update_on_move;
@@ -1393,7 +1610,9 @@ impl PreferencesWindow {
         Self {
             nav: PreferencesNav::Editor,
             startup_open,
-            selected_theme_id: selected_theme_id.clone(),
+            appearance_mode,
+            light_theme_id: light_theme_id.clone(),
+            dark_theme_id: dark_theme_id.clone(),
             image_paste_behavior,
             link_update_on_move,
             auto_save,
@@ -1404,7 +1623,9 @@ impl PreferencesWindow {
             export_theme,
             keybindings: keybindings.clone(),
             saved_startup_open: startup_open,
-            saved_theme_id: selected_theme_id,
+            saved_appearance_mode: appearance_mode,
+            saved_light_theme_id: light_theme_id,
+            saved_dark_theme_id: dark_theme_id,
             saved_image_paste_behavior: image_paste_behavior,
             saved_link_update_on_move: link_update_on_move,
             saved_auto_save: auto_save,
@@ -1435,13 +1656,38 @@ impl PreferencesWindow {
             mirrors_input,
             search_input,
             search_query: String::new(),
+            theme_edit: None,
+        }
+    }
+
+    /// 当前外观模式下选中的主题 id（用于既有下拉框）。
+    fn selected_theme_id(&self, cx: &App) -> &str {
+        resolved_theme_id(
+            self.appearance_mode,
+            &self.light_theme_id,
+            &self.dark_theme_id,
+            crate::theme::system_is_dark(cx),
+        )
+    }
+
+    /// 把主题写入当前外观对应槽。
+    fn assign_selected_theme(&mut self, theme_id: String, cx: &App) {
+        if self
+            .appearance_mode
+            .resolves_dark(crate::theme::system_is_dark(cx))
+        {
+            self.dark_theme_id = theme_id;
+        } else {
+            self.light_theme_id = theme_id;
         }
     }
 
     /// 判断草稿相对已保存值是否有未保存修改。
     fn has_unsaved_changes(&self) -> bool {
         self.startup_open != self.saved_startup_open
-            || self.selected_theme_id != self.saved_theme_id
+            || self.appearance_mode != self.saved_appearance_mode
+            || self.light_theme_id != self.saved_light_theme_id
+            || self.dark_theme_id != self.saved_dark_theme_id
             || self.image_paste_behavior != self.saved_image_paste_behavior
             || self.link_update_on_move != self.saved_link_update_on_move
             || self.auto_save != self.saved_auto_save
@@ -1578,7 +1824,9 @@ impl PreferencesWindow {
 
         let preferences = match save_preferences_from_window(
             self.startup_open,
-            &self.selected_theme_id,
+            self.appearance_mode,
+            &self.light_theme_id,
+            &self.dark_theme_id,
             self.image_paste_behavior,
             self.link_update_on_move,
             self.auto_save,
@@ -1626,7 +1874,13 @@ impl PreferencesWindow {
         };
 
         // sync 前记下旧主题/键位，供 defer 判断是否需要重装绑定。
-        let theme_before = self.saved_theme_id.clone();
+        let theme_before = resolved_theme_id(
+            self.saved_appearance_mode,
+            &self.saved_light_theme_id,
+            &self.saved_dark_theme_id,
+            crate::theme::system_is_dark(cx),
+        )
+        .to_string();
         let keys_before = self.saved_keybindings.clone();
         // 写盘成功后立刻对齐草稿基线，避免延后 apply 前重复 persist。
         self.sync_saved_baselines();
@@ -1643,7 +1897,9 @@ impl PreferencesWindow {
     /// 把当前草稿字段同步为已保存基线（不碰主题/键位/刷新）。
     fn sync_saved_baselines(&mut self) {
         self.saved_startup_open = self.startup_open;
-        self.saved_theme_id = self.selected_theme_id.clone();
+        self.saved_appearance_mode = self.appearance_mode;
+        self.saved_light_theme_id = self.light_theme_id.clone();
+        self.saved_dark_theme_id = self.dark_theme_id.clone();
         self.saved_image_paste_behavior = self.image_paste_behavior;
         self.saved_link_update_on_move = self.link_update_on_move;
         self.saved_auto_save = self.auto_save;
@@ -1670,10 +1926,10 @@ impl PreferencesWindow {
         keys_before: &BTreeMap<String, Vec<String>>,
         cx: &mut Context<Self>,
     ) {
-        let theme_changed = theme_before != preferences.default_theme_id.as_str();
-        if theme_changed
-            && !crate::theme::set_theme_by_id(cx, &preferences.default_theme_id)
-        {
+        let system_dark = crate::theme::system_is_dark(cx);
+        let active_theme_id = preferences.active_theme_id(system_dark).to_string();
+        let theme_changed = theme_before != active_theme_id.as_str();
+        if theme_changed && !crate::theme::set_theme_by_id(cx, &active_theme_id) {
             crate::theme::set_theme_by_id(cx, FALLBACK_THEME_ID);
         }
 
@@ -1972,39 +2228,764 @@ impl PreferencesWindow {
         Self::settings_page("preferences-page-editor", page)
     }
 
-    /// 渲染主题选择页（下拉框由框架 `Select` 组件承载）。
+    /// 渲染主题页：列表态（外观 + 卡片 + 导入导出）或内嵌编辑态。
     fn render_theme_page(
         &self,
         theme: &Theme,
         i18n: &crate::i18n::I18nSnapshot,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let entries = self.theme_options.clone();
-        let labels: Vec<SharedString> = entries
-            .iter()
-            .map(|entry| entry.name.clone().into())
-            .collect();
-        let selected = entries
-            .iter()
-            .position(|entry| entry.id == self.selected_theme_id);
+        if self.theme_edit.is_some() {
+            return self.render_theme_edit_page(theme, i18n, cx);
+        }
+        self.render_theme_list_page(theme, i18n, cx)
+    }
+
+    /// Theme 列表态：外观模式、主题卡片、导入/导出。
+    fn render_theme_list_page(
+        &self,
+        theme: &Theme,
+        _i18n: &crate::i18n::I18nSnapshot,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let d = ThemeDimensions::get(cx);
+        let t = &ThemeTypography::DEFAULT;
+        let selected_id = self.selected_theme_id(cx).to_string();
+        let system_dark = crate::theme::system_is_dark(cx);
+
+        let appearance_row = div()
+            .w_full()
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap(px(16.0))
+            .child(
+                div()
+                    .text_size(px(t.dialog_body_size))
+                    .text_color(theme.foreground)
+                    .child("Appearance"),
+            )
+            .child(
+                div()
+                    .flex()
+                    .gap(px(d.dialog_button_gap))
+                    .child(self.appearance_mode_button(
+                        "pref-appearance-light",
+                        "Light",
+                        AppearanceMode::Light,
+                        theme,
+                        cx,
+                    ))
+                    .child(self.appearance_mode_button(
+                        "pref-appearance-dark",
+                        "Dark",
+                        AppearanceMode::Dark,
+                        theme,
+                        cx,
+                    ))
+                    .child(self.appearance_mode_button(
+                        "pref-appearance-system",
+                        "System",
+                        AppearanceMode::System,
+                        theme,
+                        cx,
+                    )),
+            );
+
+        let mut cards = div()
+            .id("preferences-theme-cards")
+            .w_full()
+            .flex()
+            .flex_col()
+            .gap(px(d.dialog_gap));
+
+        for entry in &self.theme_options {
+            let id = entry.id.clone();
+            let name = entry.name.clone();
+            let selected = id == selected_id;
+            let builtin = theme_id_is_builtin(&id);
+            let swatches = crate::theme::preview_swatches(cx, &id);
+            let entity = cx.entity();
+            let card_id = format!("preferences-theme-card-{id}");
+
+            let mut actions = div().flex().gap(px(d.dialog_button_gap));
+            if builtin {
+                let fork_source = id.clone();
+                let fork_name = format!("{name} Copy");
+                actions = actions.child(
+                    Button::new(format!("pref-theme-edit-{id}"))
+                        .label("Edit")
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.enter_theme_edit_fork(&fork_source, &fork_name, window, cx);
+                        })),
+                );
+            } else {
+                let edit_id = id.clone();
+                let delete_id = id.clone();
+                actions = actions
+                    .child(
+                        Button::new(format!("pref-theme-edit-{id}"))
+                            .label("Edit")
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.enter_theme_edit_existing(&edit_id, window, cx);
+                            })),
+                    )
+                    .child(
+                        Button::new(format!("pref-theme-delete-{id}"))
+                            .label("Delete")
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.delete_theme_card(&delete_id, window, cx);
+                            })),
+                    );
+            }
+
+            let select_id = id.clone();
+            let select_hit = div()
+                .id(SharedString::from(format!("preferences-theme-select-{id}")))
+                .w_full()
+                .flex()
+                .flex_col()
+                .gap(px(8.0))
+                .cursor_pointer()
+                .on_click({
+                    let entity = entity.clone();
+                    move |_, _, cx| {
+                        let theme_id = select_id.clone();
+                        let _ = entity.downgrade().update_in(cx, |this, window, cx| {
+                            this.assign_selected_theme(theme_id, cx);
+                            this.persist_live(Some(window), cx);
+                        });
+                    }
+                })
+                .child(
+                    div()
+                        .text_size(px(t.dialog_body_size))
+                        .font_weight(t.dialog_button_weight)
+                        .text_color(theme.foreground)
+                        .child(name),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .gap(px(6.0))
+                        .children(swatches.into_iter().enumerate().map(|(ix, raw)| {
+                            let color = parse_css_color(&raw).unwrap_or(theme.background);
+                            div()
+                                .id(SharedString::from(format!(
+                                    "pref-theme-swatch-{id}-{ix}"
+                                )))
+                                .w(px(28.0))
+                                .h(px(18.0))
+                                .rounded(px(4.0))
+                                .border(px(1.0))
+                                .border_color(theme.border)
+                                .bg(color)
+                        })),
+                );
+
+            cards = cards.child(
+                div()
+                    .id(SharedString::from(card_id))
+                    .w_full()
+                    .flex()
+                    .flex_col()
+                    .gap(px(8.0))
+                    .p(px(10.0))
+                    .rounded(px(d.dialog_radius))
+                    .border(px(if selected {
+                        d.dialog_border_width.max(2.0)
+                    } else {
+                        d.dialog_border_width
+                    }))
+                    .border_color(if selected {
+                        theme.button_primary
+                    } else {
+                        theme.border
+                    })
+                    .bg(theme.background)
+                    .hover(|this| this.bg(theme.button_secondary_hover))
+                    .child(
+                        div()
+                            .flex()
+                            .items_start()
+                            .justify_between()
+                            .gap(px(8.0))
+                            .child(select_hit)
+                            .child(actions),
+                    ),
+            );
+        }
+
         let entity = cx.entity();
-        let select = Select::new(labels)
-            .id("preferences-theme-dropdown")
-            .selected(selected)
-            .w(px(280.0))
-            .on_change(move |ix, _, _, cx| {
-                if let Some(entry) = entries.get(ix) {
-                    let theme_id = entry.id.clone();
-                    let _ = entity.downgrade().update_in(cx, |this, window, cx| {
-                        this.selected_theme_id = theme_id;
-                        this.persist_live(Some(window), cx);
-                    });
-                }
-            });
+        let bottom = div()
+            .w_full()
+            .flex()
+            .gap(px(d.dialog_button_gap))
+            .child(
+                Button::new("pref-theme-import")
+                    .label("Import")
+                    .on_click({
+                        let entity = entity.clone();
+                        move |_, _, cx| {
+                            let _ = entity.downgrade().update_in(cx, |this, window, cx| {
+                                this.import_themes_from_prompt(window, cx);
+                            });
+                        }
+                    }),
+            )
+            .child(
+                Button::new("pref-theme-export")
+                    .label("Export")
+                    .on_click({
+                        let entity = entity.clone();
+                        move |_, _, cx| {
+                            let _ = entity.downgrade().update_in(cx, |this, window, cx| {
+                                this.export_themes_via_prompt(window, cx);
+                            });
+                        }
+                    }),
+            );
+
+        let _ = system_dark; // reserved for future dual-slot badges
         Self::settings_page(
             "preferences-page-theme",
-            Self::setting_row(&i18n.t("pref_theme_local", &[]), select, theme),
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(d.dialog_gap))
+                .child(appearance_row)
+                .child(
+                    div()
+                        .text_size(px(t.dialog_body_size))
+                        .font_weight(t.dialog_button_weight)
+                        .text_color(theme.foreground)
+                        .child("Themes"),
+                )
+                .child(cards)
+                .child(bottom),
         )
+    }
+
+    fn appearance_mode_button(
+        &self,
+        id: &'static str,
+        label: &'static str,
+        mode: AppearanceMode,
+        _theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let selected = self.appearance_mode == mode;
+        let button = Button::new(id).label(label).on_click(cx.listener(
+            move |this, _, window, cx| {
+                this.appearance_mode = mode;
+                this.persist_live(Some(window), cx);
+            },
+        ));
+        if selected {
+            button.primary()
+        } else {
+            button
+        }
+    }
+
+    /// Theme 编辑态：分区切换 + 字段（色块/尺寸）+ Back/Save。
+    fn render_theme_edit_page(
+        &self,
+        theme: &Theme,
+        _i18n: &crate::i18n::I18nSnapshot,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let Some(edit) = self.theme_edit.as_ref() else {
+            return self.render_theme_list_page(theme, _i18n, cx);
+        };
+        let d = ThemeDimensions::get(cx);
+        let t = &ThemeTypography::DEFAULT;
+        let theme_name = edit.theme_name.clone();
+        let current_section = edit.section;
+
+        let header = div()
+            .w_full()
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap(px(8.0))
+            .child(
+                div()
+                    .flex()
+                    .gap(px(d.dialog_button_gap))
+                    .child(
+                        Button::new("pref-theme-edit-back")
+                            .label("Cancel")
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.cancel_theme_edit(window, cx);
+                            })),
+                    )
+                    .child(
+                        Button::new("pref-theme-edit-save")
+                            .label("Save")
+                            .primary()
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.save_theme_edit(window, cx);
+                            })),
+                    ),
+            )
+            .child(
+                div()
+                    .text_size(px(t.dialog_body_size))
+                    .font_weight(t.dialog_button_weight)
+                    .text_color(theme.foreground)
+                    .child(format!("Editing: {theme_name}")),
+            );
+
+        let mut section_tabs = div()
+            .id("pref-theme-section-tabs")
+            .w_full()
+            .flex()
+            .flex_wrap()
+            .gap(px(4.0));
+        for section in EDITOR_SECTIONS {
+            let selected = *section == current_section;
+            let section = *section;
+            let tab = Button::new(format!("pref-theme-section-{}", section.as_str()))
+                .label(editor_section_label(section))
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.set_theme_edit_section(section, window, cx);
+                }));
+            section_tabs = section_tabs.child(if selected { tab.primary() } else { tab });
+        }
+
+        let mut fields_col = div()
+            .id("pref-theme-edit-fields")
+            .w_full()
+            .flex()
+            .flex_col()
+            .gap(px(8.0));
+
+        for field in fields_for_section(current_section) {
+            let raw = edit
+                .draft
+                .get_raw(field.name)
+                .unwrap_or("")
+                .to_string();
+            let input = edit.field_inputs.get(field.name);
+            let mut row = div()
+                .w_full()
+                .flex()
+                .items_center()
+                .gap(px(10.0))
+                .child(
+                    div()
+                        .w(px(140.0))
+                        .flex_shrink_0()
+                        .text_size(px(t.dialog_body_size))
+                        .text_color(theme.foreground)
+                        .child(field.label),
+                );
+
+            if field.kind == EditorFieldKind::Color {
+                let color = parse_css_color(&raw).unwrap_or(theme.background);
+                row = row.child(
+                    div()
+                        .id(SharedString::from(format!(
+                            "pref-theme-field-swatch-{}",
+                            field.name
+                        )))
+                        .w(px(22.0))
+                        .h(px(22.0))
+                        .rounded(px(4.0))
+                        .border(px(1.0))
+                        .border_color(theme.border)
+                        .bg(color),
+                );
+            }
+
+            if let Some(input) = input {
+                row = row.child(div().flex_1().child(Input::new(input)));
+            } else {
+                row = row.child(
+                    div()
+                        .flex_1()
+                        .text_size(px(t.dialog_body_size * 0.85))
+                        .text_color(theme.muted_foreground)
+                        .child(raw),
+                );
+            }
+            fields_col = fields_col.child(row);
+        }
+
+        Self::settings_page(
+            "preferences-page-theme-edit",
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(d.dialog_gap))
+                .child(header)
+                .child(section_tabs)
+                .child(fields_col),
+        )
+    }
+
+    /// 为当前编辑分区重建字段 Input（约一节字段量，避免一次挂 55 个）。
+    fn rebuild_theme_field_inputs(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let (section, draft) = {
+            let Some(edit) = self.theme_edit.as_mut() else {
+                return;
+            };
+            edit.field_inputs.clear();
+            (edit.section, edit.draft.clone())
+        };
+
+        let mut inputs = BTreeMap::new();
+        for field in fields_for_section(section) {
+            let value = draft.get_raw(field.name).unwrap_or("").to_string();
+            let var_name = field.name.to_string();
+            let input = cx.new(|cx| {
+                InputState::new(window, cx)
+                    .submit_on_enter(false)
+                    .default_value(value)
+            });
+            let var_for_sub = var_name.clone();
+            cx.subscribe_in(&input, window, move |this, input, event, _window, cx| {
+                if !matches!(event, InputEvent::Change) {
+                    return;
+                }
+                let text = input.read(cx).value().to_string();
+                let Some(edit) = this.theme_edit.as_mut() else {
+                    return;
+                };
+                edit.draft.set(var_for_sub.clone(), text);
+                this.schedule_theme_preview(cx);
+            })
+            .detach();
+            inputs.insert(var_name, input);
+        }
+
+        if let Some(edit) = self.theme_edit.as_mut() {
+            edit.field_inputs = inputs;
+        }
+    }
+
+    fn set_theme_edit_section(
+        &mut self,
+        section: EditorSectionId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(edit) = self.theme_edit.as_mut() else {
+            return;
+        };
+        if edit.section == section {
+            return;
+        }
+        edit.section = section;
+        self.rebuild_theme_field_inputs(window, cx);
+        cx.notify();
+    }
+
+    fn schedule_theme_preview(&mut self, cx: &mut Context<Self>) {
+        let Some(edit) = self.theme_edit.as_mut() else {
+            return;
+        };
+        edit.preview_generation = edit.preview_generation.wrapping_add(1);
+        let generation = edit.preview_generation;
+        let weak = cx.entity().downgrade();
+        cx.spawn(async move |_this, cx| {
+            cx.background_executor()
+                .timer(std::time::Duration::from_millis(150))
+                .await;
+            let _ = weak.update(cx, |this, cx| {
+                let Some(edit) = this.theme_edit.as_ref() else {
+                    return;
+                };
+                if edit.preview_generation != generation {
+                    return;
+                }
+                let id = edit.theme_id.clone();
+                let draft = edit.draft.clone();
+                crate::theme::apply_preview_variables(cx, &id, draft);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn begin_theme_edit(
+        &mut self,
+        theme_id: String,
+        theme_name: String,
+        restore_theme_id: String,
+        forked_unsaved: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let _ = crate::theme::set_theme_by_id(cx, &theme_id);
+        let draft = ActiveThemeState::try_get(cx)
+            .map(|state| state.variables.clone())
+            .unwrap_or_else(ThemeVariableMap::builtin_light);
+        self.theme_edit = Some(ThemeEditState {
+            theme_id,
+            theme_name,
+            draft,
+            restore_theme_id,
+            forked_unsaved,
+            section: EditorSectionId::Body,
+            field_inputs: BTreeMap::new(),
+            preview_generation: 0,
+        });
+        self.rebuild_theme_field_inputs(window, cx);
+        cx.notify();
+    }
+
+    fn enter_theme_edit_fork(
+        &mut self,
+        source_id: &str,
+        desired_name: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let restore = self.selected_theme_id(cx).to_string();
+        match crate::theme::fork_theme_from(cx, source_id, desired_name) {
+            Ok(new_id) => {
+                self.theme_options = crate::theme::available_theme_catalog(cx);
+                let name = new_id.clone();
+                self.begin_theme_edit(new_id, name, restore, true, window, cx);
+            }
+            Err(err) => {
+                self.prompt_theme_error("Fork theme failed", &err.to_string(), window, cx);
+            }
+        }
+    }
+
+    fn enter_theme_edit_existing(
+        &mut self,
+        theme_id: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let restore = self.selected_theme_id(cx).to_string();
+        let name = self
+            .theme_options
+            .iter()
+            .find(|entry| entry.id == theme_id)
+            .map(|entry| entry.name.clone())
+            .unwrap_or_else(|| theme_id.to_string());
+        self.begin_theme_edit(
+            theme_id.to_string(),
+            name,
+            restore,
+            false,
+            window,
+            cx,
+        );
+    }
+
+    fn cancel_theme_edit(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+        let Some(edit) = self.theme_edit.take() else {
+            return;
+        };
+        if edit.forked_unsaved {
+            let _ = crate::theme::delete_custom_theme(cx, &edit.theme_id);
+        }
+        let _ = crate::theme::set_theme_by_id(cx, &edit.restore_theme_id);
+        self.theme_options = crate::theme::available_theme_catalog(cx);
+        cx.refresh_windows();
+        cx.notify();
+    }
+
+    fn save_theme_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(edit) = self.theme_edit.take() else {
+            return;
+        };
+        if let Err(err) =
+            crate::theme::save_custom_theme_variables(cx, &edit.theme_id, edit.draft.clone())
+        {
+            // 保存失败时把编辑态放回，避免丢草稿。
+            self.theme_edit = Some(edit);
+            self.prompt_theme_error("Save theme failed", &err.to_string(), window, cx);
+            return;
+        }
+        let _ = crate::theme::set_theme_by_id(cx, &edit.theme_id);
+        self.assign_selected_theme(edit.theme_id.clone(), cx);
+        self.theme_options = crate::theme::available_theme_catalog(cx);
+        self.persist_live(Some(window), cx);
+        cx.notify();
+    }
+
+    fn delete_theme_card(
+        &mut self,
+        theme_id: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if theme_id_is_builtin(theme_id) {
+            return;
+        }
+        if let Err(err) = crate::theme::delete_custom_theme(cx, theme_id) {
+            self.prompt_theme_error("Delete theme failed", &err.to_string(), window, cx);
+            return;
+        }
+        let was_light = self.light_theme_id == theme_id;
+        let was_dark = self.dark_theme_id == theme_id;
+        if was_light {
+            self.light_theme_id = FALLBACK_THEME_ID.into();
+        }
+        if was_dark {
+            self.dark_theme_id = FALLBACK_DARK_THEME_ID.into();
+        }
+        self.theme_options = crate::theme::available_theme_catalog(cx);
+        if was_light || was_dark {
+            self.persist_live(Some(window), cx);
+        } else {
+            cx.notify();
+        }
+    }
+
+    fn import_themes_from_prompt(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let prompt_title = cx
+            .global::<I18nManager>()
+            .snapshot()
+            .t("dialog_add_theme_prompt", &[]);
+        let prompt = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some(prompt_title.into()),
+        });
+        let weak = cx.entity().downgrade();
+        let window_handle = window.window_handle();
+        cx.spawn(async move |_this, cx| {
+            let paths = match prompt.await {
+                Ok(Ok(Some(paths))) => paths,
+                Ok(Ok(None)) | Err(_) => return,
+                Ok(Err(err)) => {
+                    let detail = err.to_string();
+                    let _ = cx.update_window(window_handle, |_, window, cx| {
+                        let _ = weak.update(cx, |this, cx| {
+                            this.prompt_theme_error(
+                                "Import theme failed",
+                                &detail,
+                                window,
+                                cx,
+                            );
+                        });
+                    });
+                    return;
+                }
+            };
+            let Some(path) = paths.into_iter().next() else {
+                return;
+            };
+            let _ = cx.update_window(window_handle, move |_, window, cx| {
+                let _ = weak.update(cx, |this, cx| {
+                    match import_theme_config_and_select(cx, &path) {
+                        Ok(names) => {
+                            this.theme_options = crate::theme::available_theme_catalog(cx);
+                            if let Some(first) = names.first() {
+                                this.assign_selected_theme(first.clone(), cx);
+                                // 菜单路径已写盘；对齐窗口草稿基线，避免重复 persist。
+                                this.saved_light_theme_id = this.light_theme_id.clone();
+                                this.saved_dark_theme_id = this.dark_theme_id.clone();
+                            }
+                            cx.refresh_windows();
+                            cx.notify();
+                        }
+                        Err(err) => {
+                            this.prompt_theme_error(
+                                "Import theme failed",
+                                &err.to_string(),
+                                window,
+                                cx,
+                            );
+                        }
+                    }
+                });
+            });
+        })
+        .detach();
+    }
+
+    fn export_themes_via_prompt(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let active = self.selected_theme_id(cx).to_string();
+        let mut ids = vec![active];
+        for entry in &self.theme_options {
+            if !theme_id_is_builtin(&entry.id) && !ids.iter().any(|id| id == &entry.id) {
+                ids.push(entry.id.clone());
+            }
+        }
+        let json = match crate::theme::export_themes_pack_json(cx, "Inimark Themes", &ids) {
+            Ok(json) => json,
+            Err(err) => {
+                self.prompt_theme_error("Export theme failed", &err.to_string(), window, cx);
+                return;
+            }
+        };
+
+        let default_dir = InimarkConfigDirs::from_system()
+            .map(|dirs| dirs.themes_dir())
+            .unwrap_or_else(|_| PathBuf::from("."));
+        let prompt = cx.prompt_for_new_path(&default_dir, Some("theme.inimark-theme.json"));
+        let weak = cx.entity().downgrade();
+        let window_handle = window.window_handle();
+        cx.spawn(async move |_this, cx| {
+            let path = match prompt.await {
+                Ok(Ok(Some(path))) => path,
+                Ok(Ok(None)) | Err(_) => return,
+                Ok(Err(err)) => {
+                    let detail = err.to_string();
+                    let _ = cx.update_window(window_handle, |_, window, cx| {
+                        let _ = weak.update(cx, |this, cx| {
+                            this.prompt_theme_error(
+                                "Export theme failed",
+                                &detail,
+                                window,
+                                cx,
+                            );
+                        });
+                    });
+                    return;
+                }
+            };
+            let write_result = write_text(&path, &json);
+            let _ = cx.update_window(window_handle, move |_, window, cx| {
+                let _ = weak.update(cx, |this, cx| {
+                    if let Err(err) = write_result {
+                        this.prompt_theme_error(
+                            "Export theme failed",
+                            &err.to_string(),
+                            window,
+                            cx,
+                        );
+                    }
+                });
+            });
+        })
+        .detach();
+    }
+
+    fn prompt_theme_error(
+        &self,
+        title: &str,
+        detail: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let ok = cx.global::<I18nManager>().snapshot().t("dialog_ok", &[]);
+        let buttons = [ok.as_str()];
+        let prompt = window.prompt(
+            PromptLevel::Critical,
+            title,
+            Some(detail),
+            &buttons,
+            cx,
+        );
+        cx.spawn(async move |_, _| {
+            let _ = prompt.await;
+        })
+        .detach();
     }
 
     /// 返回「移动时更新链接」策略的显示文案。
@@ -3192,13 +4173,13 @@ pub(crate) fn open_preferences_window(cx: &mut App) -> WindowHandle<PreferencesW
 mod tests {
     use super::{
         AUTO_SAVE_DELAY_MS_DEFAULT, AUTO_SAVE_DELAY_MS_MAX, AUTO_SAVE_DELAY_MS_MIN,
-        AppPreferences, AutoSaveDelayUnit, ConfigRecoveryReason, EditorSettings, ExportThemeMode,
-        ImagePasteBehavior, LinkUpdateMode, PREFERENCES_CACHE_HITS, PendingConfigRecovery,
-        PreferencesRecovery, StartupOpenPreference, StatusBarButton, StatusBarPreferences,
-        auto_save_delay_from_parts, auto_save_delay_to_parts, content_checksum,
-        hotkey_keys_from_values, hotkey_values_from_keys,
+        AppearanceMode, AppPreferences, AutoSaveDelayUnit, ConfigRecoveryReason, EditorSettings,
+        ExportThemeMode, ImagePasteBehavior, LinkUpdateMode, PREFERENCES_CACHE_HITS,
+        PendingConfigRecovery, PreferencesRecovery, StartupOpenPreference, StatusBarButton,
+        StatusBarPreferences, auto_save_delay_from_parts, auto_save_delay_to_parts,
+        content_checksum, hotkey_keys_from_values, hotkey_values_from_keys,
         load_or_create_app_preferences_with_dirs_and_locales, normalize_auto_save_delay_ms,
-        open_preferences_window_with_state, read_app_preferences_with_dirs,
+        open_preferences_window_with_state, read_app_preferences_with_dirs, resolved_theme_id,
         save_app_preferences_with_dirs, save_preferences_from_window_with_dirs,
     };
     use crate::components::ShortcutCommand;
@@ -3262,8 +4243,66 @@ mod tests {
         let preferences =
             read_app_preferences_with_dirs(&dirs).expect("missing preferences should load");
         assert_eq!(preferences, AppPreferences::default());
-        // 新用户默认使用白色主题。
+        // 默认成对槽 + System；兼容字段指向浅色槽。
+        assert_eq!(preferences.appearance_mode, AppearanceMode::System);
+        assert_eq!(preferences.light_theme_id, "inimark-light");
+        assert_eq!(preferences.dark_theme_id, "inimark");
         assert_eq!(preferences.default_theme_id, "inimark-light");
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn resolved_theme_id_follows_appearance_mode() {
+        assert_eq!(
+            resolved_theme_id(AppearanceMode::Light, "L", "D", true),
+            "L"
+        );
+        assert_eq!(
+            resolved_theme_id(AppearanceMode::Dark, "L", "D", false),
+            "D"
+        );
+        assert_eq!(
+            resolved_theme_id(AppearanceMode::System, "L", "D", true),
+            "D"
+        );
+        assert_eq!(
+            resolved_theme_id(AppearanceMode::System, "L", "D", false),
+            "L"
+        );
+    }
+
+    #[test]
+    fn legacy_default_theme_id_migrates_into_paired_slots() {
+        let root = std::env::temp_dir().join(format!(
+            "inimark-preferences-theme-migrate-{}",
+            uuid::Uuid::new_v4()
+        ));
+        std::fs::create_dir_all(&root).expect("temp root should exist");
+        let dirs = InimarkConfigDirs::from_root(&root);
+
+        std::fs::write(
+            dirs.app_config_file(),
+            "[theme]\ndefault_theme_id = \"inimark\"\n",
+        )
+        .expect("legacy dark theme");
+        let dark_legacy =
+            read_app_preferences_with_dirs(&dirs).expect("legacy dark should migrate");
+        assert_eq!(dark_legacy.appearance_mode, AppearanceMode::System);
+        assert_eq!(dark_legacy.light_theme_id, "inimark-light");
+        assert_eq!(dark_legacy.dark_theme_id, "inimark");
+        assert_eq!(dark_legacy.default_theme_id, "inimark-light");
+
+        std::fs::write(
+            dirs.app_config_file(),
+            "[theme]\ndefault_theme_id = \"custom-day\"\n",
+        )
+        .expect("legacy light/custom theme");
+        let light_legacy =
+            read_app_preferences_with_dirs(&dirs).expect("legacy light should migrate");
+        assert_eq!(light_legacy.light_theme_id, "custom-day");
+        assert_eq!(light_legacy.dark_theme_id, "inimark");
+        assert_eq!(light_legacy.default_theme_id, "custom-day");
+
         let _ = std::fs::remove_dir_all(root);
     }
 
@@ -3345,10 +4384,12 @@ mod tests {
         let dirs = InimarkConfigDirs::from_root(&root);
 
         let mut preferences = read_app_preferences_with_dirs(&dirs).expect("first read");
-        preferences.default_theme_id = "inimark-dark".to_string();
+        preferences.light_theme_id = "inimark-dark".to_string();
+        preferences.sync_compat_default_theme_id_for_disk();
         save_app_preferences_with_dirs(&preferences, &dirs).expect("save preferences");
 
         let reloaded = read_app_preferences_with_dirs(&dirs).expect("read after save");
+        assert_eq!(reloaded.light_theme_id, "inimark-dark");
         assert_eq!(reloaded.default_theme_id, "inimark-dark");
 
         let _ = std::fs::remove_dir_all(root);
@@ -3501,7 +4542,9 @@ mod tests {
         read_app_preferences_with_dirs(&dirs).expect("rebuilt config should be readable");
         save_preferences_from_window_with_dirs(
             StartupOpenPreference::NewFile,
+            AppearanceMode::System,
             "inimark-light",
+            "inimark",
             ImagePasteBehavior::None,
             LinkUpdateMode::Ask,
             true,
@@ -3601,6 +4644,9 @@ mod tests {
         let preferences = AppPreferences {
             startup_open: StartupOpenPreference::LastOpenedFile,
             default_language_id: "zh-CN".into(),
+            appearance_mode: AppearanceMode::System,
+            light_theme_id: "inimark-light".into(),
+            dark_theme_id: "inimark".into(),
             default_theme_id: "inimark-light".into(),
             table_headers_visible: false,
             image_paste_behavior: ImagePasteBehavior::CopyToAssetsFolder,
@@ -3704,9 +4750,13 @@ mod tests {
         );
         assert_eq!(preferences.default_language_id, "en-US");
         assert_eq!(preferences.default_theme_id, "inimark-light");
+        assert_eq!(preferences.light_theme_id, "inimark-light");
+        assert_eq!(preferences.dark_theme_id, "inimark");
+        assert_eq!(preferences.appearance_mode, AppearanceMode::System);
         let text =
             std::fs::read_to_string(dirs.app_config_file()).expect("config.toml should exist");
         assert!(text.contains("[language]"), "text: {text}");
+        assert!(text.contains("appearance_mode = \"system\""), "text: {text}");
         let _ = std::fs::remove_dir_all(root);
     }
 
@@ -3720,6 +4770,9 @@ mod tests {
         let preferences = AppPreferences {
             startup_open: StartupOpenPreference::NewFile,
             default_language_id: "zh-CN".into(),
+            appearance_mode: AppearanceMode::Dark,
+            light_theme_id: "inimark-light".into(),
+            dark_theme_id: "inimark".into(),
             default_theme_id: "inimark".into(),
             table_headers_visible: true,
             image_paste_behavior: ImagePasteBehavior::None,
@@ -3738,7 +4791,9 @@ mod tests {
 
         let saved = save_preferences_from_window_with_dirs(
             StartupOpenPreference::LastOpenedFile,
+            AppearanceMode::Light,
             "inimark-light",
+            "inimark",
             ImagePasteBehavior::CopyToNamedAssetsFolder,
             LinkUpdateMode::Always,
             false,
@@ -3754,6 +4809,8 @@ mod tests {
         .expect("window preferences should save");
         assert_eq!(saved.default_language_id, "zh-CN");
         assert_eq!(saved.startup_open, StartupOpenPreference::LastOpenedFile);
+        assert_eq!(saved.appearance_mode, AppearanceMode::Light);
+        assert_eq!(saved.light_theme_id, "inimark-light");
         assert_eq!(saved.default_theme_id, "inimark-light");
         assert_eq!(
             saved.image_paste_behavior,
@@ -3796,7 +4853,9 @@ mod tests {
         // 偏好窗口不管理自定义按钮：传入空列表也不应清空磁盘上的既有配置。
         save_preferences_from_window_with_dirs(
             StartupOpenPreference::LastOpenedFile,
+            AppearanceMode::System,
             "inimark-light",
+            "inimark",
             ImagePasteBehavior::None,
             LinkUpdateMode::Ask,
             true,

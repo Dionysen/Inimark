@@ -4,21 +4,34 @@
 //! 切换/导入主题时：变量 → 刷新可切换的 [`ThemeDimensions`]，并映射进 rgpui
 //! `Theme` 供控件使用。主题包格式为 `inimark-theme-pack` v2（见 [`pack`]）。
 
+mod appearance;
+#[allow(dead_code)] // 主题编辑器 UI 下一步消费
+mod editor_schema;
 mod pack;
 mod tokens;
 
+pub use appearance::{resolve_theme_id, system_is_dark};
+#[allow(unused_imports)] // 主题编辑器 UI 下一步消费
+pub use editor_schema::{
+    EDITOR_FIELDS, EDITOR_SECTIONS, EditorFieldDef, EditorFieldKind, EditorSectionId,
+    fields_for_section,
+};
+#[allow(unused_imports)]
 pub use pack::export_pack_from_variables;
-pub use tokens::{ActiveThemeState, ThemeVariableMap, chrome_px, markdown_color};
+pub use tokens::{ActiveThemeState, ThemeVariableMap, chrome_px, markdown_color, parse_css_color};
 
 use std::collections::BTreeMap;
 use std::path::Path;
 
-use anyhow::bail;
+use anyhow::{bail, Context as _};
 use rgpui::{App, Font, FontFallbacks, FontWeight, Global, Theme, ThemeMode, font};
 
 use crate::config::{InimarkConfigDirs, sanitize_config_stem};
 
-use pack::{ParsedThemeDocument, StoredThemeManifest, parse_theme_document, write_json};
+use pack::{
+    export_pack_from_entries, ParsedThemeDocument, StoredThemeManifest, ThemePackThemeEntry,
+    parse_theme_document, write_json,
+};
 use tokens::apply_variable_map;
 
 /// 深色内置主题标识（兼容旧存用户配置）。
@@ -233,10 +246,195 @@ fn import_theme_config_with_dirs(
 }
 
 /// 导出当前生效主题为 v2 包 JSON 字符串。
+#[allow(dead_code)] // 主题编辑器 / 菜单导出下一步接线
 pub fn export_active_theme_pack_json(cx: &App, pack_name: &str) -> anyhow::Result<String> {
     let state = ActiveThemeState::try_get(cx).ok_or_else(|| anyhow::anyhow!("theme not initialized"))?;
     let pack = export_pack_from_variables(pack_name, &state.id, &state.variables);
     Ok(serde_json::to_string_pretty(&pack)?)
+}
+
+/// 读取主题色板预览：bg-primary / accent / text-primary / bg-secondary。
+#[allow(dead_code)] // 主题卡片 UI 下一步消费
+pub fn preview_swatches(cx: &App, theme_id: &str) -> [String; 4] {
+    let vars = variables_for_theme_id(cx, theme_id).unwrap_or_else(ThemeVariableMap::builtin_light);
+    [
+        vars.get_raw("--bg-primary")
+            .unwrap_or("#ffffff")
+            .to_string(),
+        vars.get_raw("--accent")
+            .unwrap_or("#0078d4")
+            .to_string(),
+        vars.get_raw("--text-primary")
+            .unwrap_or("#1f2328")
+            .to_string(),
+        vars.get_raw("--bg-secondary")
+            .unwrap_or("#f8f9fb")
+            .to_string(),
+    ]
+}
+
+/// 从内置或自定义主题复制变量，注册并落盘为新自定义主题；返回新主题 id（名称）。
+#[allow(dead_code)] // 主题编辑器 UI 下一步消费
+pub fn fork_theme_from(
+    cx: &mut App,
+    source_id: &str,
+    new_name: &str,
+) -> anyhow::Result<String> {
+    let source = variables_for_theme_id(cx, source_id)
+        .with_context(|| format!("theme '{source_id}' not found"))?;
+    let name = unique_custom_theme_name(cx, new_name.trim());
+    if name.is_empty() {
+        bail!("theme name must not be empty");
+    }
+    if is_builtin_theme_id(&name) {
+        bail!("cannot create custom theme with builtin id '{name}'");
+    }
+    save_custom_theme_variables(cx, &name, source)?;
+    Ok(name)
+}
+
+/// 更新自定义主题变量并写入 themes 目录；拒绝内置 id。
+#[allow(dead_code)] // 主题编辑器 UI 下一步消费
+pub fn save_custom_theme_variables(
+    cx: &mut App,
+    name: &str,
+    variables: ThemeVariableMap,
+) -> anyhow::Result<()> {
+    let name = name.trim();
+    if name.is_empty() {
+        bail!("theme name must not be empty");
+    }
+    if is_builtin_theme_id(name) {
+        bail!("refusing to overwrite builtin theme '{name}'");
+    }
+    let dirs = InimarkConfigDirs::from_system()?;
+    let dark = variables.infer_dark();
+    let manifest = StoredThemeManifest {
+        format: StoredThemeManifest::FORMAT.to_string(),
+        version: pack::THEME_PACK_VERSION,
+        name: name.to_string(),
+        mode: Some(if dark { "dark" } else { "light" }.to_string()),
+        variables: variables_to_map(&variables),
+    };
+    let path = dirs
+        .themes_dir()
+        .join(format!("{}.json", sanitize_config_stem(name)));
+    write_json(&path, &manifest)?;
+    custom_theme_index(cx)
+        .themes
+        .insert(manifest.name.clone(), manifest);
+    Ok(())
+}
+
+/// 删除自定义主题（索引 + 文件）；拒绝内置 id。
+#[allow(dead_code)] // 主题编辑器 UI 下一步消费
+pub fn delete_custom_theme(cx: &mut App, name: &str) -> anyhow::Result<()> {
+    let name = name.trim();
+    if name.is_empty() {
+        bail!("theme name must not be empty");
+    }
+    if is_builtin_theme_id(name) {
+        bail!("refusing to delete builtin theme '{name}'");
+    }
+    let dirs = InimarkConfigDirs::from_system()?;
+    custom_theme_index(cx).themes.remove(name);
+    let path = dirs
+        .themes_dir()
+        .join(format!("{}.json", sanitize_config_stem(name)));
+    if path.exists() {
+        std::fs::remove_file(&path)
+            .with_context(|| format!("failed to delete '{}'", path.display()))?;
+    }
+    Ok(())
+}
+
+/// 编辑预览：直接应用变量表，不要求自定义索引中已有该 id。
+#[allow(dead_code)] // 主题编辑器 UI 下一步消费
+pub fn apply_preview_variables(cx: &mut App, id_for_state: &str, variables: ThemeVariableMap) {
+    let dark = variables.infer_dark();
+    Theme::change(
+        if dark {
+            ThemeMode::Dark
+        } else {
+            ThemeMode::Light
+        },
+        None,
+        cx,
+    );
+    apply_variable_map(cx, id_for_state, variables);
+    Theme::sync_scrollbar_appearance(cx);
+}
+
+/// 从目录中多个主题导出 v2 多主题包 JSON。
+#[allow(dead_code)] // 主题编辑器 UI 下一步消费
+pub fn export_themes_pack_json(
+    cx: &App,
+    pack_name: &str,
+    theme_ids: &[String],
+) -> anyhow::Result<String> {
+    if theme_ids.is_empty() {
+        bail!("theme pack requires at least one theme id");
+    }
+    let mut entries = Vec::with_capacity(theme_ids.len());
+    for id in theme_ids {
+        let vars = variables_for_theme_id(cx, id)
+            .with_context(|| format!("theme '{id}' not found"))?;
+        entries.push(ThemePackThemeEntry {
+            name: id.clone(),
+            variables: variables_to_map(&vars),
+        });
+    }
+    let pack = export_pack_from_entries(pack_name, entries);
+    Ok(serde_json::to_string_pretty(&pack)?)
+}
+
+fn variables_to_map(variables: &ThemeVariableMap) -> BTreeMap<String, String> {
+    let mut map = BTreeMap::new();
+    for (k, v) in variables.iter() {
+        map.insert(k.to_string(), v.to_string());
+    }
+    map
+}
+
+fn variables_for_theme_id(cx: &App, theme_id: &str) -> Option<ThemeVariableMap> {
+    if theme_id == THEME_ID_DARK {
+        return Some(ThemeVariableMap::builtin_dark());
+    }
+    if theme_id == THEME_ID_LIGHT {
+        return Some(ThemeVariableMap::builtin_light());
+    }
+    cx.try_global::<CustomThemeIndex>()
+        .and_then(|index| index.themes.get(theme_id).map(StoredThemeManifest::variable_map))
+}
+
+fn unique_custom_theme_name(cx: &App, desired: &str) -> String {
+    let base = if desired.is_empty() {
+        "Custom Theme".to_string()
+    } else {
+        desired.to_string()
+    };
+    if !theme_name_taken(cx, &base) {
+        return base;
+    }
+    for index in 2..10_000 {
+        let candidate = format!("{base} {index}");
+        if !theme_name_taken(cx, &candidate) {
+            return candidate;
+        }
+    }
+    format!("{base} {}", std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis())
+        .unwrap_or(0))
+}
+
+fn theme_name_taken(cx: &App, name: &str) -> bool {
+    if is_builtin_theme_id(name) {
+        return true;
+    }
+    cx.try_global::<CustomThemeIndex>()
+        .map(|index| index.themes.contains_key(name))
+        .unwrap_or(false)
 }
 
 // 以下布局/字排取自旧内置主题默认值（深浅两套共用），转为常量。

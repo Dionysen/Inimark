@@ -141,6 +141,7 @@ impl ParsedThemeDocument {
 }
 
 /// 从当前变量表导出 v2 包（单主题）。
+#[allow(dead_code)]
 pub fn export_pack_from_variables(
     pack_name: &str,
     theme_name: &str,
@@ -150,16 +151,25 @@ pub fn export_pack_from_variables(
     for (k, v) in variables.iter() {
         map.insert(k.to_string(), v.to_string());
     }
+    export_pack_from_entries(
+        pack_name,
+        vec![ThemePackThemeEntry {
+            name: theme_name.to_string(),
+            variables: map,
+        }],
+    )
+}
+
+/// 从多条 app 主题条目导出 v2 包。
+#[allow(dead_code)]
+pub fn export_pack_from_entries(pack_name: &str, app: Vec<ThemePackThemeEntry>) -> ThemePack {
     ThemePack {
         format: THEME_PACK_FORMAT.to_string(),
         version: THEME_PACK_VERSION,
         name: pack_name.to_string(),
         exported_at: chrono_like_now(),
         themes: ThemePackThemes {
-            app: vec![ThemePackThemeEntry {
-                name: theme_name.to_string(),
-                variables: map,
-            }],
+            app,
             code: Vec::new(),
         },
     }

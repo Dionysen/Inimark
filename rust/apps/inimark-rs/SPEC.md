@@ -37,7 +37,8 @@ depends-on:
 
 ## Decisions
 
-- 主题真源是对齐 Web 的 Inimark 变量表（`--bg-primary`、`--radius` 等）：切换/导入时映射进 rgpui `Theme`，并刷新可切换的 `ThemeDimensions`；装饰性颜色/边距/圆角读变量，结构性布局字面量（如 `min_w(0)`）可保留。主题包格式为 `inimark-theme-pack` v2（`.inimark-theme.json`），旧 rgpui `ThemeSet` 导入时转换；缺字段合并内置默认。本模块不做可视化主题编辑器；`code` 段可忽略。
+- 主题真源是对齐 Web 的 Inimark 变量表（`--bg-primary`、`--radius` 等）：切换/导入时映射进 rgpui `Theme`，并刷新可切换的 `ThemeDimensions`；装饰性颜色/边距/圆角读变量，结构性布局字面量（如 `min_w(0)`）可保留。主题包格式为 `inimark-theme-pack` v2（`.inimark-theme.json`），旧 rgpui `ThemeSet` 导入时转换；缺字段合并内置默认。包内 `code` 段可忽略。
+- 外观与主题编辑：偏好存 `appearance_mode`（light/dark/system）与成对 `light_theme_id`/`dark_theme_id`（旧单字段 `default_theme_id` 迁移进对应槽）；设置 Theme 页提供模式切换、主题卡片、内置 fork 后编辑自定义变量（色块+Hex / 尺寸文本、防抖预览、Save 落盘、Cancel 恢复）、自定义删除、v2 包导入导出。代码高亮主题与 System 外观变更监听仍延后；不做完整取色器。
 - 设置窗口壳对齐 Web：左侧图标+标签导航约 220px（本轮不支持拖宽）、分区顺序与 Web 一致且 Export 仍独立保留、控件变更即时落盘（无 Cancel/Save）、可搜索现有字段；Libraries / Publish / Graph / AI 为本轮占位页；Dev 本轮隐藏。
 - 设置即时生效：磁盘写入可在控件回调内同步完成；主题/键位/`refresh_windows` 必须 `cx.defer` 到当前副作用周期结束再跑，且即时路径不调用 `activate_window`，避免在 `on_input` 仍占用 App 可变借用时触发 hover/move 重入 panic。写盘后须立刻 `cx.notify()`（rgpui `Switch` 为受控组件，点击时会把内部 state 设回旧 `checked`，否则滑块看起来无法切换）。主题/键位未变时不重装 keybindings。
 - 库条目删除优先系统废纸篓（`trash`），失败再永久删除；与 Web 永久删不同。

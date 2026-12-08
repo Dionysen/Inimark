@@ -212,7 +212,10 @@ fn main() {
             config::PendingConfigRecovery::set(cx, recovery);
         }
         I18nManager::init_with_language_id(cx, &preferences.default_language_id);
-        crate::theme::init(cx, &preferences.default_theme_id);
+        let startup_theme_id = preferences
+            .active_theme_id(crate::theme::system_is_dark(cx))
+            .to_string();
+        crate::theme::init(cx, &startup_theme_id);
         config::EditorSettings::init(cx, preferences.table_headers_visible);
         net::install_http_client(cx);
         // 注册 rgpui 输入控件的 Enter、Backspace、Delete 等按键动作。
